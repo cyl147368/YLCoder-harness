@@ -162,6 +162,74 @@ class CodeAgentRecoveryTest {
     }
 
     @Test
+    void truncatedToolCallIsDroppedAndModelIsAskedToRetryInSmallerSteps() {
+        java.util.List<dev.codeharness.core.model.ChatRequest> requests = new java.util.ArrayList<>();
+        AgentResult result = new CodeAgent(request -> {
+            requests.add(request);
+            return requests.size() == 1
+                    ? new ChatResponse("partial", List.of(new dev.codeharness.core.model.ToolCall("c1", "edit", "{path:")),
+                            TokenUsage.ZERO, FinishReason.LENGTH)
+                    : ChatResponse.text("done");
+        }, ToolRegistry.empty()).run("fix", AgentRunOptions.defaults());
+        assertEquals(AgentResult.Status.COMPLETED, result.status());
+        assertEquals(2, requests.size());
+        var retry = requests.get(1).messages();
+        org.junit.jupiter.api.Assertions.assertTrue(retry.stream().allMatch(m -> m.toolCalls().isEmpty()));
+        org.junit.jupiter.api.Assertions.assertTrue(retry.get(retry.size() - 1).content().contains("截断"));
+    }
+
+    @Test
+    void truncatedToolCallPromptNamesToolPathAndSize() {
+        var requests = new java.util.ArrayList<ChatRequest>();
+        String partial = "{\"path\":\"src/main/java/LeaseQueue.java\",\"content\":\"" + "x".repeat(900);
+        var result = new CodeAgent(request -> {
+            requests.add(request);
+            return requests.size() == 1
+                    ? new ChatResponse("", List.of(new ToolCall("c1", "write_file", partial)), TokenUsage.ZERO, FinishReason.LENGTH)
+                    : ChatResponse.text("done");
+        }, ToolRegistry.empty()).run("fix", AgentRunOptions.defaults());
+        assertEquals(AgentResult.Status.COMPLETED, result.status());
+        String prompt = requests.get(1).messages().getLast().content();
+        assertTrue(prompt.contains("write_file"));
+        assertTrue(prompt.contains("src/main/java/LeaseQueue.java"));
+        assertTrue(prompt.contains(String.valueOf(partial.length())));
+    }
+
+    @Test
+    void truncatedToolCallPromptFallsBackToProviderMetadata() {
+        var requests = new java.util.ArrayList<ChatRequest>();
+        var metadata = java.util.Map.of("truncation.count", "1", "truncation.0.name", "write_file",
+                "truncation.0.path", "src/main/java/LeaseQueue.java", "truncation.0.argumentChars", "937");
+        var result = new CodeAgent(request -> {
+            requests.add(request);
+            return requests.size() == 1
+                    ? new ChatResponse("", List.of(), TokenUsage.ZERO, FinishReason.LENGTH, metadata)
+                    : ChatResponse.text("done");
+        }, ToolRegistry.empty()).run("fix", AgentRunOptions.defaults());
+        assertEquals(AgentResult.Status.COMPLETED, result.status());
+        String prompt = requests.get(1).messages().getLast().content();
+        assertTrue(prompt.contains("write_file"));
+        assertTrue(prompt.contains("src/main/java/LeaseQueue.java"));
+        assertTrue(prompt.contains("937"));
+    }
+
+    @Test
+    void reasoningOnlyTruncationAsksForImmediateSmallToolCall() {
+        var requests = new java.util.ArrayList<ChatRequest>();
+        var metadata = java.util.Map.of("truncation.count", "0", "truncation.stage.fragments", "0", "truncation.stage.reasoningChars", "9000");
+        var result = new CodeAgent(request -> {
+            requests.add(request);
+            return requests.size() == 1
+                    ? new ChatResponse("", List.of(), TokenUsage.ZERO, FinishReason.LENGTH, metadata)
+                    : ChatResponse.text("done");
+        }, ToolRegistry.empty()).run("fix", AgentRunOptions.defaults());
+        assertEquals(AgentResult.Status.COMPLETED, result.status());
+        String prompt = requests.get(1).messages().getLast().content();
+        assertTrue(prompt.contains("推理过长"));
+        assertFalse(prompt.contains("大文件先写骨架"));
+    }
+
+    @Test
     void truncatedAndFilteredResponsesAreNotSuccessfulTasks() {
         for (FinishReason reason : List.of(FinishReason.LENGTH, FinishReason.CONTENT_FILTER)) {
             AgentResult result = new CodeAgent(request -> new ChatResponse("partial", List.of(), TokenUsage.ZERO, reason),
@@ -181,6 +249,69 @@ class CodeAgentRecoveryTest {
         assertEquals("fix", result.transcript().getLast().content());
     }
 
+
+    @Test
+    void secondTruncationEscalatesWithoutExecutingPartialCalls() {
+        var requests = new java.util.ArrayList<ChatRequest>();
+        var executions = new AtomicInteger();
+        var result = new CodeAgent(request -> {
+            requests.add(request);
+            if (requests.size() <= 2) return new ChatResponse("partial", List.of(new ToolCall("partial", "edit", "{")), TokenUsage.ZERO, FinishReason.LENGTH);
+            assertTrue(request.messages().stream().allMatch(m -> m.toolCalls().isEmpty()));
+            String prompt = request.messages().getLast().content();
+            assertTrue(prompt.contains("再次"));
+            assertTrue(prompt.contains("60 行"));
+            assertTrue(prompt.contains("只调用一个工具"));
+            assertFalse(prompt.equals(requests.get(1).messages().getLast().content()));
+            return ChatResponse.text("完成");
+        }, new ToolRegistry(List.of(tool("edit", executions)))).run("修复", AgentRunOptions.defaults());
+        assertEquals(AgentResult.Status.COMPLETED, result.status());
+        assertEquals(3, requests.size());
+        assertEquals(0, executions.get());
+    }
+
+    @Test
+    void planningOnlyStopIsNudgedAndThenExecutesTool() {
+        var requests = new AtomicInteger();
+        var executions = new AtomicInteger();
+        var result = new CodeAgent(request -> {
+            return switch (requests.incrementAndGet()) {
+                case 1 -> ChatResponse.text("我先定位相关源码与测试。");
+                case 2 -> {
+                    assertTrue(request.messages().getLast().content().contains("请直接调用工具"));
+                    yield new ChatResponse("", List.of(new ToolCall("valid", "edit", "{}")), TokenUsage.ZERO, FinishReason.TOOL_CALLS);
+                }
+                default -> ChatResponse.text("完成");
+            };
+        }, new ToolRegistry(List.of(tool("edit", executions)))).run("修复", AgentRunOptions.defaults());
+        assertEquals(AgentResult.Status.COMPLETED, result.status());
+        assertEquals(3, requests.get());
+        assertEquals(1, executions.get());
+    }
+
+    @Test
+    void planningNudgeIsLimitedToOnceAndOrdinaryAnswersAreNotNudged() {
+        for (String answer : List.of("我先检查。", "结果是 42。")) {
+            var requests = new AtomicInteger();
+            var result = new CodeAgent(request -> { requests.incrementAndGet(); return ChatResponse.text(answer); }, ToolRegistry.empty())
+                    .run("问题", AgentRunOptions.defaults());
+            assertEquals(AgentResult.Status.COMPLETED, result.status());
+            assertEquals(answer.startsWith("我先") ? 2 : 1, requests.get());
+        }
+    }
+
+    @Test
+    void planningTextAfterExecutedToolDoesNotTriggerNudge() {
+        var requests = new AtomicInteger();
+        var executions = new AtomicInteger();
+        var result = new CodeAgent(request -> requests.incrementAndGet() == 1
+                ? new ChatResponse("", List.of(new ToolCall("valid", "edit", "{}")), TokenUsage.ZERO, FinishReason.TOOL_CALLS)
+                : ChatResponse.text("接下来运行测试。"), new ToolRegistry(List.of(tool("edit", executions))))
+                .run("修复", AgentRunOptions.defaults());
+        assertEquals(AgentResult.Status.COMPLETED, result.status());
+        assertEquals(2, requests.get());
+        assertEquals(1, executions.get());
+    }
     private static Tool tool(String name, AtomicInteger executions) {
         return new Tool() {
             @Override public ToolDefinition definition() { return new ToolDefinition(name, "Edit", Map.of("type", "object")); }

@@ -26,6 +26,8 @@ final class OpenAiChatStream {
     private final StringBuilder text = new StringBuilder();
     private final TreeMap<Integer, Call> calls = new TreeMap<>();
     private int argumentChars;
+    private long toolFragments;
+    private long reasoningChars;
     private FinishReason finish;
     private boolean done;
     private boolean refused;
@@ -84,6 +86,9 @@ final class OpenAiChatStream {
                     try { observer.accept(value); } catch (RuntimeException ignored) { /* 进度通知不能使轮次失败。 */ }
                 }
             }
+            if (delta.hasNonNull("reasoning_content")) {
+                reasoningChars += string(delta, "reasoning_content").length();
+            }
             if (delta.hasNonNull("refusal")) {
                 string(delta, "refusal");
                 refused = true;
@@ -94,6 +99,7 @@ final class OpenAiChatStream {
                 for (JsonNode fragment : delta.get("tool_calls")) {
                     int callIndex = index(fragment, "index", 127);
                     if (!fragmentIndices.add(callIndex)) throw failure("函数索引重复");
+                    toolFragments++;
                     Call call = calls.computeIfAbsent(callIndex, ignored -> new Call());
                     if (fragment.hasNonNull("type")) {
                         if (!"function".equals(string(fragment, "type"))) throw failure("工具类型不受支持");
@@ -131,7 +137,9 @@ final class OpenAiChatStream {
         if (refused || finish == FinishReason.CONTENT_FILTER) {
             return new ChatResponse(text.toString(), java.util.List.of(), usage, FinishReason.CONTENT_FILTER, usageMetadata);
         }
-        if (finish == FinishReason.LENGTH) return new ChatResponse(text.toString(), java.util.List.of(), usage, finish, usageMetadata);
+        if (finish == FinishReason.LENGTH) {
+            return new ChatResponse(text.toString(), java.util.List.of(), usage, finish, truncationMetadata());
+        }
         var completedCalls = new ArrayList<ToolCall>();
         var ids = new HashSet<String>();
         int expectedIndex = 0;
@@ -148,6 +156,36 @@ final class OpenAiChatStream {
         if (finish == FinishReason.TOOL_CALLS && completedCalls.isEmpty()) throw failure("遗漏已完成的函数调用");
         if (!completedCalls.isEmpty()) finish = FinishReason.TOOL_CALLS;
         return new ChatResponse(text.toString(), completedCalls, usage, finish, usageMetadata);
+    }
+
+    private static final java.util.regex.Pattern PARTIAL_PATH =
+            java.util.regex.Pattern.compile("\"path\"\\s*:\\s*\"([^\"\\\\]{1,300})\"");
+
+    /** 汇总截断时丢弃的调用，供智能体缩小重试规模；不暴露可执行调用。 */
+    private java.util.Map<String, String> truncationMetadata() {
+        var metadata = new java.util.LinkedHashMap<String, String>(usageMetadata);
+        int count = 0;
+        for (Call call : calls.values()) {
+            String name = call.name.toString();
+            if (name.isBlank()) continue;
+            String arguments = call.arguments.toString();
+            metadata.put("truncation." + count + ".name", name);
+            var matcher = PARTIAL_PATH.matcher(arguments);
+            if (matcher.find()) metadata.put("truncation." + count + ".path", matcher.group(1));
+            metadata.put("truncation." + count + ".argumentChars", String.valueOf(arguments.length()));
+            count++;
+        }
+        metadata.put("truncation.count", String.valueOf(count));
+        // 片段按 SSE 的 tool_calls 元素计数；调用按不同索引计数，空参数不算已收到参数。
+        metadata.put("truncation.stage.fragments", String.valueOf(toolFragments));
+        metadata.put("truncation.stage.calls", String.valueOf(calls.size()));
+        metadata.put("truncation.stage.namedCalls", String.valueOf(calls.values().stream().filter(call -> !call.name.toString().isBlank()).count()));
+        metadata.put("truncation.stage.argumentCalls", String.valueOf(calls.values().stream().filter(call -> !call.arguments.isEmpty()).count()));
+        metadata.put("truncation.stage.argumentChars", String.valueOf(argumentChars));
+        metadata.put("truncation.stage.textChars", String.valueOf(text.length()));
+        metadata.put("truncation.stage.reasoningChars", String.valueOf(reasoningChars));
+        metadata.put("truncation.stage.summaryCalls", String.valueOf(count));
+        return metadata;
     }
 
     static JsonNode parse(String value) {

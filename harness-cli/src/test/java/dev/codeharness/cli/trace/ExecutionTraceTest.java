@@ -38,6 +38,62 @@ class ExecutionTraceTest {
     private static long send(ExecutionTrace trace, ChatRequest request) { return trace.request("agent", "custom", "test-model", true, 1, request); }
     private static String read(ExecutionTrace trace) throws IOException { assertNotNull(trace.path()); return Files.readString(trace.path()); }
 
+    @Test void lengthResponseRecordsBoundedRedactedSummariesWithoutArguments() throws Exception {
+        var values = new java.util.LinkedHashMap<String, String>();
+        values.put("truncation.count", "18");
+        for (int i = 0; i < 18; i++) {
+            values.put("truncation." + i + ".name", "write_file");
+            values.put("truncation." + i + ".argumentChars", "4718");
+        }
+        values.put("truncation.0.path", "src/private-key/LeaseQueue.java");
+        values.put("truncation.0.arguments", "PARAMETER-BODY-MUST-NOT-APPEAR");
+        values.put("opaque", "OPAQUE-MUST-NOT-APPEAR");
+        try (var trace = ExecutionTrace.open(workspace(), SESSION, 200, List.of("private-key"), message -> fail(message))) {
+            long id = send(trace, request("任务"));
+            trace.response(id, new ChatResponse("", List.of(), TokenUsage.ZERO, FinishReason.LENGTH, values), 1);
+            String text = read(trace);
+            assertEquals(16, occurrences(text, "被截断工具："), "最多记录16条摘要");
+            assertTrue(text.contains("目标文件：src/"));
+            assertTrue(text.contains("LeaseQueue.java"));
+            assertTrue(text.contains("截断前参数：原始 4718 字符"));
+            assertFalse(text.contains("private-key"));
+            assertFalse(text.contains("PARAMETER-BODY-MUST-NOT-APPEAR"));
+            assertFalse(text.contains("OPAQUE-MUST-NOT-APPEAR"));
+            assertFalse(text.contains("工具调用 ID："), "摘要不应渲染成可执行工具调用");
+        }
+    }
+
+    @Test void ignoresMalformedTruncationMetadataAndNonLengthReplies() throws Exception {
+        try (var trace = ExecutionTrace.open(workspace(), SESSION, 200, List.of(), message -> fail(message))) {
+            for (var metadata : List.of(
+                    Map.of("truncation.count", "bad"),
+                    Map.of("truncation.count", "1", "truncation.0.name", "write_file", "truncation.0.argumentChars", "bad"),
+                    Map.of("truncation.count", "1", "truncation.0.argumentChars", "5"))) {
+                trace.response(send(trace, request("任务")), new ChatResponse("", List.of(), TokenUsage.ZERO, FinishReason.LENGTH, metadata), 1);
+            }
+            var valid = Map.of("truncation.count", "1", "truncation.0.name", "write_file", "truncation.0.argumentChars", "5");
+            trace.response(send(trace, request("任务")), new ChatResponse("完成", List.of(), TokenUsage.ZERO, FinishReason.STOP, valid), 1);
+            assertFalse(read(trace).contains("被截断工具："));
+        }
+    }
+
+    @Test void lengthStagesAreNumericWhitelistedAndIndependentOfSummaries() throws Exception {
+        var metadata = Map.of("truncation.count", "bad", "truncation.stage.fragments", "0",
+                "truncation.stage.calls", "2", "truncation.stage.namedCalls", "-1",
+                "truncation.stage.argumentCalls", "SECRET-STAGE", "truncation.stage.argumentChars", "9999999999999999999",
+                "truncation.stage.textChars", "12", "truncation.stage.summaryCalls", "0", "truncation.stage.opaque", "SECRET-OPAQUE");
+        try (var trace = ExecutionTrace.open(workspace(), SESSION, 200, List.of(), message -> fail(message))) {
+            trace.response(send(trace, request("任务")), new ChatResponse("", List.of(), TokenUsage.ZERO, FinishReason.LENGTH, metadata), 1);
+            String text = read(trace);
+            assertTrue(text.contains("截断阶段 fragments：0")); assertTrue(text.contains("截断阶段 calls：2"));
+            assertTrue(text.contains("截断阶段 textChars：12")); assertTrue(text.contains("截断阶段 summaryCalls：0"));
+            assertFalse(text.contains("截断阶段 namedCalls")); assertFalse(text.contains("截断阶段 argumentCalls"));
+            assertFalse(text.contains("截断阶段 argumentChars")); assertFalse(text.contains("SECRET-"));
+            trace.response(send(trace, request("任务")), new ChatResponse("", List.of(), TokenUsage.ZERO, FinishReason.STOP, metadata), 1);
+            assertEquals(4, occurrences(read(trace), "截断阶段 "), "正常回复不输出阶段诊断");
+        }
+    }
+
     @Test void lazyOpenDisabledAndCloseNeverCreateFiles() throws Exception {
         Path workspace = workspace();
         ExecutionTrace trace = ExecutionTrace.open(workspace, SESSION, 2_000, List.of(), fail -> fail(fail));

@@ -17,7 +17,7 @@ class ConfigLoaderTest {
         assertEquals("openai-compatible", config.provider);
         assertEquals(30, config.agent.maxIterations);
         assertEquals(1, config.agent.parallelReads);
-        assertEquals(3000, config.agent.maxOutputTokens);
+        assertEquals(16000, config.agent.maxOutputTokens);
         assertFalse(config.permissions.allowCommands);
         assertTrue(config.permissions.autoReview);
         assertEquals("auto", config.permissions.effectiveMode());

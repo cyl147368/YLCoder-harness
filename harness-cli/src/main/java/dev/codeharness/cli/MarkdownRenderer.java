@@ -30,15 +30,15 @@ final class MarkdownRenderer {
                 if (!inCode) {
                     inCode = true;
                     language = fence.group(1) == null ? "" : fence.group(1).trim();
-                    appendLine(out, indent, style("36", "+-" + (language.isEmpty() ? " code " : " " + language + " ") + "-+", color));
+                    appendLine(out, indent, style(frameTone(color), "│ " + (language.isEmpty() ? "code" : language), color));
                 } else {
                     inCode = false;
-                    appendLine(out, indent, style("36", "+----------------+", color));
+                    appendLine(out, indent, style(frameTone(color), "╰" + "─".repeat(20), color));
                 }
                 continue;
             }
             if (inCode) {
-                appendLine(out, indent, style("33", "| " + line, color));
+                appendLine(out, indent, style(codeTone(color), "│ " + line, color));
                 continue;
             }
             if (i + 1 < lines.length && isTableRow(line) && TABLE_SEPARATOR.matcher(lines[i + 1]).matches()) {
@@ -50,8 +50,17 @@ final class MarkdownRenderer {
             }
             appendLine(out, indent, renderLine(line, color));
         }
-        if (inCode) appendLine(out, indent, style("36", "+----------------+", color));
+        if (inCode) appendLine(out, indent, style(frameTone(color), "╰" + "─".repeat(20), color));
         return out.toString();
+    }
+
+    /** 代码块边框与正文沿用方案 B 的 256 色低饱和层次，非 256 色终端回落到 16 色。 */
+    private static String frameTone(boolean color) {
+        return !color ? "36" : Theme.supports256() ? "38;5;109" : "36";
+    }
+
+    private static String codeTone(boolean color) {
+        return !color ? "33" : Theme.supports256() ? "38;5;180" : "33";
     }
 
     private static String renderLine(String line, boolean color) {

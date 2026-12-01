@@ -79,7 +79,8 @@ final class BottomStatusBar implements AutoCloseable {
             // 也不能把历史视窗当作失效终端去清理；返回实时视图后可在下次更新重绘。
             if (browsingHistory(screen)) return;
             // 一行轻分隔和最多四行状态共同占用预留区；正文不能进入分隔行。
-            int rows = 1 + Math.min(MAX_ROWS - 1, Math.max(1, lines.size()));
+            int gap = 1;
+            int rows = gap + Math.min(MAX_ROWS - 1, Math.max(1, lines.size()));
             if (!usable(screen, rows)) { disable(); return; }
             boolean changed = lastScreen == null || rows != footerRows
                     || screen.width() != lastScreen.width() || screen.height() != lastScreen.height()
@@ -94,11 +95,11 @@ final class BottomStatusBar implements AutoCloseable {
             int start = screen.height() - footerRows + 1;
             for (int index = 0; index < footerRows; index++) {
                 writer.print(ESC + (start + index) + ";1H" + ESC + "2K");
-                if (index == 0) {
+                if (index < gap) {
                     // 分隔线由程序生成，保留右侧安全列；不接受外部颜色或控制序列。
                     writer.print(tint("  " + "─".repeat(screen.width() - 3), "90", color));
-                } else if (index - 1 < lines.size()) {
-                    writer.print(paintLine(fit(lines.get(index - 1), screen.width() - 1), index - 1, color));
+                } else if (index - gap < lines.size()) {
+                    writer.print(paintLine(fit(lines.get(index - gap), screen.width() - 1), index - gap, color));
                 }
             }
             writer.print("\0338");
@@ -115,24 +116,52 @@ final class BottomStatusBar implements AutoCloseable {
         }
     }
 
-    /** 先清理并裁剪纯文本，再由固定调色板着色；绝不接纳配置中的 ANSI 指令。 */
+    /** 先清理并裁剪纯文本，再按语义角色着色；绝不接纳配置中的 ANSI 指令。 */
     static String paintLine(String text, int row, boolean color) {
         if (!color) return text;
+        boolean rich = Theme.supports256();
+        String dim = rich ? "38;5;244" : "90";
         String[] parts = text.split(" · ", -1);
         var output = new StringBuilder();
         for (int index = 0; index < parts.length; index++) {
-            if (index > 0) output.append(tint(" · ", "90", true));
-            String code = switch (row) {
-                case 0 -> index == 0 ? "1;35" : "36";
-                case 1 -> index == 0 ? "36" : "35";
-                case 2 -> text.contains("未报告") || text.contains("尚无请求") ? "90" : "32";
-                default -> index > 0 ? (parts[index].contains("联网") ? "36" : "90")
-                        : text.contains("未完成") ? "31" : text.contains("取消") || text.contains("上限") ? "33"
-                        : text.contains("思考") || text.contains("执行") || text.contains("输出") || text.contains("重试") ? "33" : "32";
-            };
-            output.append(tint(parts[index], code, true));
+            if (index > 0) output.append(tint(" · ", dim, true));
+            String paintedBar = bar(parts[index], rich);
+            output.append(paintedBar != null ? paintedBar : tint(parts[index], role(row, index, parts[index], rich), true));
         }
         return output.toString();
+    }
+
+    /** 缓存命中迷你条：已填与未填分开着色；不是条状内容时返回 null，交给普通角色配色。 */
+    private static String bar(String part, boolean rich) {
+        char on = (rich ? "▓" : "#").charAt(0);
+        char off = (rich ? "░" : "-").charAt(0);
+        var output = new StringBuilder();
+        for (int index = 0; index < part.length(); index++) {
+            char glyph = part.charAt(index);
+            if (glyph == on) output.append(tint(String.valueOf(glyph), rich ? "38;5;114" : "32", true));
+            else if (glyph == off) output.append(tint(String.valueOf(glyph), rich ? "38;5;244" : "90", true));
+            else return null;
+        }
+        return output.length() == 0 ? null : output.toString();
+    }
+
+    /** 先看语义（状态词、联网、未报告），再按行列定位；避免只靠关键字猜色导致状态混淆。 */
+    private static String role(int row, int index, String part, boolean rich) {
+        String dim = rich ? "38;5;244" : "90";
+        String accent = rich ? "38;5;111" : "36";
+        String brand = rich ? "38;5;141" : "1;35";
+        String ok = rich ? "38;5;114" : "32";
+        if (part.contains("未报告") || part.contains("尚无请求")) return dim;
+        if (part.contains("未完成")) return rich ? "38;5;203" : "31";
+        if (part.contains("取消") || part.contains("上限") || part.contains("重试") || part.contains("思考"))
+            return rich ? "38;5;179" : "33";
+        if (part.contains("联网")) return accent;
+        return switch (row) {
+            case 0 -> index == 0 ? brand : accent;
+            case 1 -> index == 0 ? accent : brand;
+            case 2 -> ok;
+            default -> index > 0 ? dim : ok;
+        };
     }
 
     private static String tint(String value, String code, boolean color) {
@@ -237,6 +266,15 @@ final class BottomStatusBar implements AutoCloseable {
     }
 
     private static int width(int code) {
+        return codeWidth(code);
+    }
+
+    /** 按终端显示列计算宽度，供底栏边框对齐。 */
+    static int width(String text) {
+        return text == null ? 0 : text.codePoints().map(BottomStatusBar::codeWidth).sum();
+    }
+
+    private static int codeWidth(int code) {
         int type = Character.getType(code);
         if (type == Character.NON_SPACING_MARK || type == Character.ENCLOSING_MARK
                 || code >= 0xfe00 && code <= 0xfe0f || code >= 0xe0100 && code <= 0xe01ef) return 0;

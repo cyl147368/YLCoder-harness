@@ -19,7 +19,8 @@ final class ReviewContext {
             "list_files", Set.of("path"),
             "search_files", Set.of("path", "query"),
             "write_file", Set.of("path"),
-            "edit_file", Set.of("path"));
+            "edit_file", Set.of("path"),
+            "discard_new_file", Set.of("path"));
 
     private ReviewContext() {}
 

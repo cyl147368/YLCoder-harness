@@ -13,6 +13,7 @@
     <module>harness-core</module>
     <module>harness-providers</module>
     <module>harness-cli</module>
+    <module>harness-evals</module>
   </modules>
 
   <properties>

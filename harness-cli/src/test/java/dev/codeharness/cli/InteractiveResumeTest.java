@@ -76,7 +76,8 @@ class InteractiveResumeTest {
     @AfterEach void stop() { if (server != null) server.stop(0); }
 
     @Test void intentCommandsAreLocalAndEachTaskRecomputesTools() throws Exception {
-        Result result = run("/intent\n/intent invalid\n先给我修复方案\n继续\n可以，开始实现\n/intent chat\n你好\n/intent auto\n看下当前项目\n/exit\n");
+        // 默认意图为 edit；本用例验证的是 auto 本地分流，因此先显式切到 auto。
+        Result result = run("/intent\n/intent invalid\n/intent auto\n先给我修复方案\n继续\n可以，开始实现\n/intent chat\n你好\n/intent auto\n看下当前项目\n/exit\n");
         assertEquals(0, result.code, result.err);
         assertEquals(5, requests.size(), "查看和切换意图不增加模型请求");
         for (int index : List.of(0, 1, 4)) {
@@ -91,7 +92,8 @@ class InteractiveResumeTest {
 
     @Test void resumedPlanContinuationKeepsReadonlyTools() throws Exception {
         save("intent-plan", "saved-model", "先给我修复方案");
-        Result result = run("/resume intent-plan\n继续\n/exit\n");
+        // auto 分流下“继续”继承上一条 plan 任务；默认 edit 不走分流，故显式切到 auto。
+        Result result = run("/resume intent-plan\n/intent auto\n继续\n/exit\n");
         assertEquals(0, result.code, result.err);
         assertEquals(1, requests.size());
         assertFalse(requests.getFirst().path("tools").toString().contains("write_file"));
@@ -182,7 +184,7 @@ class InteractiveResumeTest {
         assertFalse(messages.contains("新会话任务"));
         assertEquals(List.of("原任务", "继续原任务"), users(store.load("saved")));
         assertEquals(2, store.recent(20).size());
-        assertTrue(result.out.contains("输入 token —"), "恢复后本轮用量清空");
+        assertFalse(result.out.contains("最近任务"), "恢复后本轮用量清空，/status 不再展示上一会话的任务段");
         assertTrue(result.out.contains("11"), "进程累计仍保留切换前的请求");
     }
 

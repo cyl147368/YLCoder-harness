@@ -25,6 +25,20 @@ final class ChangeTracker {
         }
     }
 
+    boolean isCreated(Path path) {
+        Baseline baseline = originals.get(path);
+        return baseline != null && baseline.bytes() == null;
+    }
+
+    void forget(Path path) {
+        Baseline removed = originals.remove(path);
+        if (removed != null && removed.bytes() != null) bytes -= removed.bytes().length;
+    }
+
+    java.util.List<Path> createdPaths() {
+        return originals.entrySet().stream().filter(entry -> entry.getValue().bytes() == null).map(Map.Entry::getKey).toList();
+    }
+
     Map<Path, Baseline> originals() { return java.util.Collections.unmodifiableMap(originals); }
     record Baseline(byte[] bytes) {}
 }

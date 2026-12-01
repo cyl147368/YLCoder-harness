@@ -2,6 +2,7 @@ package dev.codeharness.cli.tools;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.codeharness.core.tool.ToolRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -72,6 +73,32 @@ class WorkspaceCommandLifecycleTest {
         String result = registry.find("run_command").orElseThrow().execute(JSON.writeValueAsString(Map.of("command", command)));
         assertTrue(result.startsWith("退出码：0"), result);
         assertEquals("eof", Files.readString(workspace.resolve("eof.marker")), result);
+    }
+
+    /**
+     * Windows 上进程退出后，它作为工作目录的句柄释放是异步的，@TempDir 立即删除会失败。
+     * 断言已确认夹具进程停止；这里只为清理留出有界重试时间，不放宽任何行为断言。
+     */
+    @AfterEach void releaseWorkspace() throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            if (deleteTree(temporary)) return;
+            Thread.sleep(50);
+        }
+        deleteTree(temporary);
+    }
+
+    /** 自底向上删除；任一项仍被占用即返回 false 由调用方重试。 */
+    private static boolean deleteTree(Path root) throws IOException {
+        if (!Files.exists(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return true;
+        boolean complete = true;
+        try (var entries = Files.walk(root)) {
+            for (Path path : entries.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                try { Files.deleteIfExists(path); }
+                catch (IOException retryable) { complete = false; }
+            }
+        }
+        return complete;
     }
 
     private static long readPid(Path path) throws IOException { return Long.parseLong(Files.readString(path).trim()); }

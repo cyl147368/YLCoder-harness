@@ -18,7 +18,7 @@ class ModelContextBudgetTest {
         assertEquals("conservative", TokenizerInputTokenCounter.selectedEncoding("my-custom-model"));
         var resolution = ModelContextBudget.resolve(agent, "my-custom-model");
         assertEquals(48000, resolution.inputBudgetTokens());
-        assertEquals(53048, resolution.contextWindowTokens());
+        assertEquals(66048, resolution.contextWindowTokens());
         assertEquals("自定义输入预算", resolution.windowSource());
     }
 
@@ -43,8 +43,8 @@ class ModelContextBudgetTest {
     @Test void 切换较小窗口模型会缩小输入预算() {
         HarnessConfig.Agent agent = new HarnessConfig.Agent();
         assertEquals(48000, ModelContextBudget.resolve(agent, "gpt-4.1-mini").inputBudgetTokens());
-        assertEquals(3144, ModelContextBudget.resolve(agent, "gpt-4").inputBudgetTokens());
-        agent.contextWindowTokens = 3000;
+        assertEquals(4096, ModelContextBudget.resolve(agent, "gpt-4").inputBudgetTokens());
+        agent.contextWindowTokens = 2100;
         assertThrows(IllegalArgumentException.class, () -> ModelContextBudget.resolve(agent, "gpt-4"));
     }
 
@@ -79,7 +79,7 @@ class ModelContextBudgetTest {
                     model: summarizer
                 """);
         HarnessConfig config = ConfigLoader.load(temporary, file);
-        assertEquals(26696, ModelContextBudget.resolve(config.agent, config.model).inputBudgetTokens());
+        assertEquals(21504, ModelContextBudget.resolve(config.agent, config.model).inputBudgetTokens());
         assertEquals("summarizer", config.agent.contextSummarizer.model);
         assertEquals(0.8, config.agent.contextTriggerRatio);
         assertEquals(3, config.agent.contextRecentTurns);

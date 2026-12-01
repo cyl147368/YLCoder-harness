@@ -60,21 +60,77 @@ class TerminalExperienceTest {
         } finally { server.stop(0); }
     }
 
-    @Test void toolProgressDoesNotPrintCommandsContentsOrTerminalControls() throws Exception {
+    @Test void toolProgressShowsRealArgumentsWithoutFileContentsOrTerminalControls() throws Exception {
         StringWriter out = new StringWriter(), err = new StringWriter();
         var ui = new TerminalUi(new PrintWriter(out, true), new PrintWriter(err, true), false);
         var json = new ObjectMapper();
         ui.beginTask(true);
         ui.tool(new ToolCall("a", "write_file", json.writeValueAsString(Map.of("path", "src/\033[2J\n你好.java", "content", "private-content"))));
-        ui.tool(new ToolCall("b", "run_command", json.writeValueAsString(Map.of("command", "echo private-command"))));
+        ui.tool(new ToolCall("b", "run_command", json.writeValueAsString(Map.of("command", "mvn -q test -pl harness-core"))));
+        ui.tool(new ToolCall("c", "search_files", json.writeValueAsString(Map.of("query", "retryableHttpStatus"))));
+        ui.tool(new ToolCall("d", "edit_file", json.writeValueAsString(
+                Map.of("path", "src/Foo.java", "old_text", "private-old", "new_text", "private-new"))));
+        ui.tool(new ToolCall("e", "read_file", json.writeValueAsString(
+                Map.of("path", "src/Bar.java", "start_line", 12, "end_line", 80))));
         assertTrue(err.toString().contains("写入文件"));
         assertTrue(err.toString().contains("执行命令"));
-        assertFalse(err.toString().contains("\033"));
-        assertFalse(err.toString().contains("private-content"));
-        assertFalse(err.toString().contains("private-command"));
+        assertFalse(err.toString().contains("\033"), "参数不能注入终端控制序列");
+        assertFalse(err.toString().contains("private-content"), "文件正文不进入进度输出");
+        assertFalse(err.toString().contains("private-old") || err.toString().contains("private-new"),
+                "编辑的新旧正文不进入进度输出");
         assertFalse(err.toString().contains("执行进度"), "移除了执行进度标题");
-        assertTrue(err.toString().matches("(?s).*● 写入文件\\(src/[^\\r\\n]*\\)\\R  ● 执行命令.*"),
-                "工具与路径同处一行，不能回显命令或文件正文");
+        // 只显示工具名时用户无法判断实际跑了什么命令、搜了什么词，进度行失去诊断价值。
+        assertTrue(err.toString().contains("mvn -q test -pl harness-core"), "需要显示实际执行的命令");
+        assertTrue(err.toString().contains("retryableHttpStatus"), "需要显示实际搜索的内容");
+        assertTrue(err.toString().contains("src/Bar.java:12-80"), "读取范围便于区分同一文件的分段读取");
+        assertTrue(err.toString().matches("(?s).*● 写入文件\\(src/[^\\r\\n]*\\)\\R  ● 执行命令\\(mvn[^\\r\\n]*\\).*"),
+                "工具与关键参数同处一行，不能回显文件正文");
+    }
+
+    @Test void successfulEditShowsDiffWithAddedAndRemovedLinesDistinguished() {
+        StringWriter err = new StringWriter();
+        var ui = new TerminalUi(new PrintWriter(new StringWriter(), true), new PrintWriter(err, true), true);
+        ui.beginTask(true);
+        ui.diff("edit_file", """
+                --- "a/src/Foo.java"
+                +++ "b/src/Foo.java"
+                @@ -12,3 +12,3 @@
+                     private int value;
+                -    void old() {}
+                +    void renamed() {}
+                """);
+        var theme = new Theme(true);
+        String shown = err.toString();
+        assertTrue(shown.contains(theme.success("+    void renamed() {}")), shown);
+        assertTrue(shown.contains(theme.danger("-    void old() {}")), shown);
+        assertFalse(shown.contains("--- ") || shown.contains("+++ "), "路径已在工具行给出，不重复差异头：" + shown);
+    }
+
+    @Test void longDiffFoldsRemainingLinesIntoOneCountedSummary() {
+        StringWriter err = new StringWriter();
+        var ui = new TerminalUi(new PrintWriter(new StringWriter(), true), new PrintWriter(err, true), false);
+        ui.beginTask(true);
+        var diff = new StringBuilder("--- \"a/x\"\n+++ \"b/x\"\n@@ -1,40 +1,40 @@\n");
+        for (int i = 0; i < 25; i++) diff.append("+added ").append(i).append("\n");
+        for (int i = 0; i < 12; i++) diff.append("-removed ").append(i).append("\n");
+        ui.diff("write_file", diff.toString());
+        var rows = err.toString().lines().filter(line -> !line.isBlank()).toList();
+        assertEquals(21, rows.size(), "最多 20 行差异加一行折叠统计");
+        // 首行是 @@ 定位行，其后 19 行加行；折叠统计覆盖剩余 6 个加行与 12 个删行。
+        assertTrue(rows.get(20).contains("其余 18 行（+6 −12）"), rows.get(20));
+        assertFalse(err.toString().contains("added 24"), "超出上限的差异不得逐行打印");
+    }
+
+    @Test void unchangedFileAndNonWritingToolsRenderNoDiff() {
+        StringWriter err = new StringWriter();
+        var ui = new TerminalUi(new PrintWriter(new StringWriter(), true), new PrintWriter(err, true), false);
+        ui.beginTask(true);
+        ui.diff("edit_file", "无变更：\"src/Foo.java\"\n");
+        assertEquals("", err.toString(), "无变更时工具已有说明，不画空差异");
+        ui.diff("read_file", "@@ -1,1 +1,1 @@\n+不属于写入结果\n");
+        assertEquals("", err.toString(), "只有写入和编辑的结果才是差异");
+        ui.diff("write_file", null);
+        assertEquals("", err.toString());
     }
 
     @Test void toolFailureShowsSanitizedReasonForDiagnosis() {
@@ -149,45 +205,35 @@ class TerminalExperienceTest {
         assertFalse(out.toString().contains("未报告"));
     }
 
-    @Test void compactFooterKeepsKeyFieldsWithinEightyColumnsAndDistinguishesUsageStates() {
+    @Test void singleLineFooterKeepsRunningStateWithinEightyColumnsAndLeavesUsageToStatus() {
         StringWriter out = new StringWriter();
         var ui = new TerminalUi(new PrintWriter(out, true), new PrintWriter(new StringWriter(), true), false);
         ui.connection("openai-compatible", "很长的模型名称".repeat(10), "custom-provider-host-name-".repeat(8));
         var review = new dev.codeharness.cli.approval.CommandReview.Stats(0, 0, 0, 0, TokenUsage.ZERO, 0);
-        var cases = List.of(
-                UsageDashboard.Snapshot.empty("current-task"),
-                new UsageDashboard.Snapshot(1, TokenUsage.ZERO, 0, 0, 0, null, null, "current-task"),
-                new UsageDashboard.Snapshot(1, TokenUsage.ZERO, 1, 1, 1, 0.0, 0.0, "current-task"),
-                new UsageDashboard.Snapshot(2, new TokenUsage(200, 10, 10), 1, 1, 1, null, 50.0, "current-task"));
-        for (int index = 0; index < cases.size(); index++) {
-            out.getBuffer().setLength(0);
-            var snapshot = cases.get(index);
-            ui.live(snapshot, snapshot, review, snapshot.requests(), 0, "就绪");
-            ui.prompt();
-            var rows = out.toString().lines().filter(line -> !line.isBlank()).toList();
-            assertEquals(6, rows.size(), "标题、四行状态和输入各占一行");
-            assertTrue(rows.get(1).contains("模型") && rows.get(1).contains("厂商"));
-            assertTrue(rows.get(2).contains("输入 token") && rows.get(2).contains("输出 token"));
-            assertTrue(rows.get(3).contains("缓存 token") && rows.get(3).contains("缓存命中率"));
-            for (String row : rows.subList(1, 4))
-                assertTrue(row.codePoints().map(code -> code < 128 ? 1 : 2).sum() <= 79,
-                        "80 列终端必须完整显示关键字段并保留最后一列：" + row);
-            switch (index) {
-                case 0 -> assertTrue(rows.get(3).contains("尚无请求"));
-                case 1 -> {
-                    assertTrue(rows.get(2).contains("输入 token — 未报告"));
-                    assertTrue(rows.get(3).contains("缓存命中率 — 未报告"));
-                }
-                case 2 -> {
-                    assertTrue(rows.get(2).contains("输入 token 0"));
-                    assertTrue(rows.get(3).contains("缓存命中率 0.0%"));
-                    assertFalse(out.toString().contains("未报告"));
-                }
-                case 3 -> {
-                    assertTrue(rows.get(2).contains("200（部分）"));
-                    assertTrue(rows.get(3).contains("50.0%（部分）"));
-                }
-            }
-        }
+        var snapshot = new UsageDashboard.Snapshot(2, new TokenUsage(200, 10, 10), 1, 1, 1, null, 50.0, "current-task");
+        ui.live(snapshot, snapshot, review, snapshot.requests(), 3, "正在思考");
+        ui.prompt();
+        var rows = out.toString().lines().filter(line -> !line.isBlank()).toList();
+        assertEquals(3, rows.size(), "标题、单行状态和输入各占一行");
+        String footer = rows.get(1);
+        assertTrue(BottomStatusBar.width(footer) <= 79, "单行状态不得触发 80 列终端自动换行：" + footer);
+        assertTrue(footer.contains("正在思考"), footer);
+        assertTrue(footer.contains("0.0s"), footer);
+        assertTrue(footer.contains("很长的模型名称"), footer);
+        assertTrue(footer.contains("Esc 停下"), footer);
+        assertFalse(footer.contains("↑") || footer.contains("↓"), "token 用量交给 /status，不占等待视线：" + footer);
+        assertFalse(footer.contains("缓存"), "缓存命中率交给 /status：" + footer);
+        assertFalse(footer.contains("厂商"), "厂商主机交给 /status：" + footer);
+    }
+
+    @Test void allowAllFullAccessWarningStaysInFooterInsteadOfTheKeyHint() {
+        StringWriter out = new StringWriter();
+        var ui = new TerminalUi(new PrintWriter(out, true), new PrintWriter(new StringWriter(), true), false);
+        ui.connection("openai-compatible", "fixture-model", "example.test");
+        ui.approval("allow-all");
+        ui.prompt();
+        String footer = out.toString().lines().filter(line -> !line.isBlank()).toList().get(1);
+        assertTrue(footer.contains("allow-all（完全访问）"), "完全访问是安全信息，必须常驻底栏：" + footer);
+        assertTrue(BottomStatusBar.width(footer) <= 79, footer);
     }
 }

@@ -62,7 +62,7 @@ public final class HarnessConfig {
         /** 空对象沿用主模型连接；可以独立指定摘要模型与端点。 */
         @JsonProperty("context-summarizer") public Reviewer contextSummarizer = new Reviewer();
         @JsonProperty("max-tool-output-chars") public int maxToolOutputChars = 12_000;
-        @JsonProperty("max-output-tokens") public Integer maxOutputTokens = 3_000;
+        @JsonProperty("max-output-tokens") public Integer maxOutputTokens = 16_000;
     }
 
     public static final class Permissions {

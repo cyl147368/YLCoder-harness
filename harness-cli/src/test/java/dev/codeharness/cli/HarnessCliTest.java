@@ -165,6 +165,57 @@ class HarnessCliTest {
         assertTrue(invalidConfig.err.contains("agent.parallel-reads 必须在 1 到 8 之间"));
     }
 
+    @Test void defaultIntentKeepsEditToolsForQuestionShapedRequests() throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonNode>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            requests.add(JSON.readTree(exchange.getRequestBody()));
+            boolean tool = requests.size() == 1;
+            Map<String, Object> message = tool
+                    ? Map.of("role", "assistant", "tool_calls", List.of(Map.of("id", "write1", "type", "function", "function",
+                        Map.of("name", "write_file", "arguments", "{\"path\":\"default-intent.txt\",\"content\":\"ok\"}"))))
+                    : Map.of("role", "assistant", "content", "完成");
+            byte[] response = JSON.writeValueAsBytes(Map.of("choices", List.of(Map.of("message", message, "finish_reason", tool ? "tool_calls" : "stop"))));
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            // 不传 --intent：旧默认 auto 会把这句疑问式请求判成 analyze 并没收写入工具。
+            Result result = execute("--workspace", workspace.toString(), "--provider", "openai-compatible", "--base-url",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/v1", "--api-key-env", "HARNESS_TEST_UNUSED_KEY",
+                    "--model", "fixture", "--no-stream", "--json", "run", "为什么登录会失败？修复它");
+            assertEquals(0, result.code, result.err);
+            assertEquals("edit", JSON.readTree(result.out).path("intent").path("mode").asText());
+            assertTrue(requests.getFirst().path("tools").toString().contains("write_file"));
+            assertTrue(requests.getFirst().path("tools").toString().contains("edit_file"));
+            assertTrue(Files.exists(workspace.resolve("default-intent.txt")));
+        } finally { server.stop(0); }
+    }
+
+    @Test void explicitAutoIntentStillClassifiesLocally() throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonNode>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            requests.add(JSON.readTree(exchange.getRequestBody()));
+            byte[] response = JSON.writeValueAsBytes(Map.of("choices", List.of(Map.of("message",
+                    Map.of("role", "assistant", "content", "只读说明"), "finish_reason", "stop"))));
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            Result result = execute("--workspace", workspace.toString(), "--provider", "openai-compatible", "--base-url",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/v1", "--api-key-env", "HARNESS_TEST_UNUSED_KEY",
+                    "--model", "fixture", "--no-stream", "--intent", "auto", "--json", "run", "为什么登录会失败？修复它");
+            assertEquals(0, result.code, result.err);
+            assertEquals("analyze", JSON.readTree(result.out).path("intent").path("mode").asText());
+            assertFalse(requests.getFirst().path("tools").toString().contains("write_file"));
+        } finally { server.stop(0); }
+    }
+
     @Test void readonlyIntentRejectsHiddenWriteEvenWithAllowCommands() throws Exception {
         var requests = new CopyOnWriteArrayList<JsonNode>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

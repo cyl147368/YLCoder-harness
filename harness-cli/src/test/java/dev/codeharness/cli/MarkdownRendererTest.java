@@ -27,7 +27,7 @@ class MarkdownRendererTest {
         assertTrue(rendered.contains("总体评价"));
         assertTrue(rendered.contains("- 一项"));
         assertTrue(rendered.contains("| 引用"));
-        assertTrue(rendered.contains("+- java -+"));
+        assertTrue(rendered.contains("│ java"));
         assertFalse(rendered.contains("##") || rendered.contains("**") || rendered.contains("```"));
     }
 

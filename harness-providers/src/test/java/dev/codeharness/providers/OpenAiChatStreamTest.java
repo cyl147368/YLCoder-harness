@@ -68,6 +68,31 @@ class OpenAiChatStreamTest {
         }
     }
 
+    @Test void truncatedStreamKeepsOnlyCallSummariesAndPreservesUsageMetadata() {
+        var parser = protectedParser();
+        String partial = "{\"path\":\"src/Report.java\",\"content\":\"未完成";
+        var delta = AbstractHttpChatModel.JSON.createObjectNode();
+        delta.putArray("tool_calls").addObject().put("index", 0).put("type", "function").put("id", "call_a")
+                .putObject("function").put("name", "write_file").put("arguments", partial);
+        parser.onEvent(chunk(delta.toString(), "length"));
+        parser.onEvent("{\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":3000,\"prompt_tokens_details\":{\"cached_tokens\":8}}}");
+        parser.onEvent("[DONE]");
+        var response = parser.response();
+        assertEquals(FinishReason.LENGTH, response.finishReason());
+        assertTrue(response.toolCalls().isEmpty(), "残缺调用不可暴露为可执行工具调用");
+        var metadata = response.providerMetadata();
+        assertEquals("1", metadata.get("truncation.count"));
+        assertEquals("write_file", metadata.get("truncation.0.name"));
+        assertEquals("src/Report.java", metadata.get("truncation.0.path"));
+        assertEquals(String.valueOf(partial.length()), metadata.get("truncation.0.argumentChars"));
+        var expectedUsage = UsageReporting.metadata(true, true, true);
+        expectedUsage.forEach((key, value) -> assertEquals(value, metadata.get(key), key));
+        assertEquals(20, response.usage().inputTokens());
+        assertEquals(3000, response.usage().outputTokens());
+        assertEquals(8, response.usage().cachedInputTokens());
+        assertFalse(metadata.values().stream().anyMatch(value -> value.contains("未完成")), "摘要不得携带参数正文");
+    }
+
     @Test void rejectsMalformedFragmentAndEnvelopeWithoutLeakingPayload() {
         for (String event : List.of("{}", "{\"choices\":[],\"error\":{\"message\":\"secret\"}}", "{\"choices\":[],\"choices\":[]}",
                 chunk("{\"content\":42}", null), chunk("{\"function_call\":{}}", null),
@@ -102,6 +127,37 @@ class OpenAiChatStreamTest {
         assertEquals("done", parser.response().text());
         var oversized = protectedParser();
         assertThrows(ProviderException.class, () -> oversized.onEvent(chunk("{\"content\":\"" + "x".repeat(1_048_577) + "\"}", null)));
+    }
+
+    @Test void lengthStagesDistinguishMissingNameArgumentsAndRepeatedFragments() {
+        // 顺序为：片段、调用、具名调用、带非空参数调用、参数字符、正文字符、摘要。
+        assertStages(List.of("{}"), List.of(0,0,0,0,0,0,0,0));
+        assertStages(List.of("{\"reasoning_content\":\"abcd\"}"), List.of(0,0,0,0,0,0,4,0));
+        assertStages(List.of("{\"content\":\"计划\"}"), List.of(0,0,0,0,0,2,0,0));
+        assertStages(List.of("{\"tool_calls\":[{\"index\":0,\"id\":\"c\"}]}"), List.of(1,1,0,0,0,0,0,0));
+        assertStages(List.of("{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"write_file\",\"arguments\":\"\"}}]}"), List.of(1,1,1,0,0,0,0,1));
+        assertStages(List.of("{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"abc\"}}]}"), List.of(1,1,0,1,3,0,0,0));
+        assertStages(List.of(
+                "{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"write_file\",\"arguments\":\"a\"}},{\"index\":1,\"function\":{\"arguments\":\"b\"}}]}",
+                "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"cd\"}}]}"), List.of(3,2,1,2,4,0,0,1));
+    }
+
+    private static void assertStages(List<String> deltas, List<Integer> expected) {
+        var parser = protectedParser();
+        for (String delta : deltas) parser.onEvent(chunk(delta, null));
+        parser.onEvent(chunk("{}", "length")); parser.onEvent("[DONE]");
+        var response = parser.response();
+        assertTrue(response.toolCalls().isEmpty(), "阶段诊断不可变成可执行调用");
+        var keys = List.of("fragments", "calls", "namedCalls", "argumentCalls", "argumentChars", "textChars", "reasoningChars", "summaryCalls");
+        for (int i = 0; i < keys.size(); i++) assertEquals(expected.get(i).toString(), response.providerMetadata().get("truncation.stage." + keys.get(i)), keys.get(i));
+        assertEquals(expected.getLast().toString(), response.providerMetadata().get("truncation.count"));
+    }
+
+    @Test void normalAndFilteredRepliesDoNotExposeLengthStages() {
+        for (String reason : List.of("stop", "content_filter")) {
+            var parser = protectedParser(); parser.onEvent(chunk("{}", reason)); parser.onEvent("[DONE]");
+            assertTrue(parser.response().providerMetadata().keySet().stream().noneMatch(key -> key.startsWith("truncation.")));
+        }
     }
 
     private static String chunk(String delta, String finish) {

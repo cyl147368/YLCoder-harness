@@ -404,4 +404,40 @@ class WorkspaceToolsTest {
         String explicit = execute(registry, "read_file", Map.of("path", "overview.txt", "start_line", 90, "end_line", 120));
         assertTrue(explicit.contains("120: row-120")); assertFalse(explicit.contains("121: row-121"));
     }
+@Test void discardsOnlyFilesCreatedInThisSession() throws Exception {
+        ToolRegistry tools = tools();
+        Path workspace = temporary.resolve("workspace");
+        execute(tools, "write_file", Map.of("path", "target/verify/Check.java", "content", "class Check {}"));
+        assertTrue(Files.exists(workspace.resolve("target/verify/Check.java")));
+        String result = execute(tools, "discard_new_file", Map.of("path", "target/verify/Check.java"));
+        assertTrue(result.contains("Check.java"));
+        assertFalse(Files.exists(workspace.resolve("target/verify/Check.java")));
+        assertEquals("\u5f53\u524d\u5de5\u4f5c\u533a\u5de5\u5177\u6ce8\u518c\u8868\u4e2d\u6ca1\u6709\u51c0\u53d8\u66f4\u3002", execute(tools, "changes", Map.of()));
+    }
+
+    @Test void refusesToDiscardPreexistingOrEditedFiles() throws Exception {
+        ToolRegistry tools = tools();
+        Path workspace = temporary.resolve("workspace");
+        Files.writeString(workspace.resolve("Existing.java"), "class Existing {}");
+        assertThrows(SecurityException.class, () -> execute(tools, "discard_new_file", Map.of("path", "Existing.java")));
+        execute(tools, "write_file", Map.of("path", "Existing.java", "content", "class Existing { int x; }"));
+        assertThrows(SecurityException.class, () -> execute(tools, "discard_new_file", Map.of("path", "Existing.java")));
+        assertTrue(Files.exists(workspace.resolve("Existing.java")));
+    }
+
+    @Test void refusesToDiscardOutsideWorkspace() throws Exception {
+        ToolRegistry tools = tools();
+        Path outside = Files.writeString(temporary.resolve("outside.txt"), "keep");
+        assertThrows(SecurityException.class, () -> execute(tools, "discard_new_file", Map.of("path", "../outside.txt")));
+        assertThrows(SecurityException.class, () -> execute(tools, "discard_new_file", Map.of("path", outside.toString())));
+        assertTrue(Files.exists(outside));
+    }
+
+    @Test void deniedCommandListsUndiscardedNewFiles() throws Exception {
+        ToolRegistry tools = tools();
+        execute(tools, "write_file", Map.of("path", "tmp/Probe.java", "content", "class Probe {}"));
+        SecurityException denied = assertThrows(SecurityException.class, () -> execute(tools, "run_command", Map.of("command", "java tmp/Probe.java")));
+        assertTrue(denied.getMessage().contains("tmp/Probe.java"));
+        assertTrue(denied.getMessage().contains("discard_new_file"));
+    }
 }

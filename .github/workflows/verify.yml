@@ -39,6 +39,8 @@ jobs:
           python-version: '3.12'
       - name: 验证模块并打包 CLI
         run: mvn -B verify
+      - name: 验证第一层离线评测命令及二十二项任务
+        run: java -jar harness-evals/target/harness-evals-0.1.0-SNAPSHOT-all.jar --offline
       - name: 使用本地模拟厂商验证打包 CLI
         run: python scripts/smoke_cli.py
       - name: 验证联网搜索、缓存与关闭开关（仅 localhost）

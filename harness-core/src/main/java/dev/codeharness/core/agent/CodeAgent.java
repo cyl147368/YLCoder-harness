@@ -21,6 +21,16 @@ import java.util.concurrent.TimeoutException;
 
 /** 厂商无关的编码代理循环，通过明确的本地注册表执行模型工具调用。 */
 public final class CodeAgent {
+    /** 连续多少轮只调工具、不输出文字后，提醒模型先汇报进展。 */
+    private static final int SILENT_TOOL_TURN_LIMIT = 8;
+    /** 输出被截断后最多连续恢复几次；超过即判定失败。 */
+    private static final int MAX_TRUNCATION_RECOVERIES = 2;
+    private static final String TRUNCATION_RECOVERY_PROMPT = "上一条回复因输出长度上限被截断，其中的工具调用不完整，已丢弃且未执行。"
+            + "请把改动拆成更小的步骤重新发出：每次只调用一个工具、只改一个文件；大文件先写骨架，再用多次 edit_file 分段补全。不要重复已完成的步骤。";
+    private static final String TRUNCATION_ESCALATED_PROMPT = "回复再次因输出长度上限被截断。这一次必须只做一件很小的事：只调用一个工具；新建大文件时先写不超过 60 行的骨架，其余内容用多次 edit_file 追加，每次不超过 60 行。不要在文字里复述代码。";
+    private static final String TRUNCATION_REASONING_PROMPT = "上一条回复在开始调用工具之前就用完了输出长度上限，没有产生任何正文或工具调用，通常是推理过长。"
+            + "不要再做整体规划或长篇推理：立即只调用一个工具完成最小的下一步，例如读取一个文件，或写入不超过 60 行。";
+    private static final String PREMATURE_STOP_PROMPT = "你只说明了下一步，但还没有调用任何工具，任务尚未开始执行。请直接调用工具开始工作；如果任务确实不需要任何操作，请明确给出最终答复。";
     private final ChatModel model;
     private final ToolRegistry tools;
     private final ContextCompactor contextCompactor;
@@ -54,6 +64,50 @@ public final class CodeAgent {
         this.contextManager = manager; this.outputStore = outputStore;
     }
 
+    private static final java.util.regex.Pattern PARTIAL_PATH = java.util.regex.Pattern.compile("\"path\"\\s*:\\s*\"([^\"\\\\]{1,300})\"");
+
+    /** 告诉模型被丢弃的调用是哪个工具、哪个文件、已写到多长，便于按实际规模拆分。 */
+    static String truncationPrompt(ChatResponse response, int truncatedTurns) {
+        boolean nothingVisible = response.toolCalls().isEmpty() && response.text().isBlank()
+                && "0".equals(response.providerMetadata().get("truncation.stage.fragments"));
+        if (nothingVisible) return TRUNCATION_REASONING_PROMPT;
+        return truncatedTurns > 1 ? TRUNCATION_ESCALATED_PROMPT : TRUNCATION_RECOVERY_PROMPT;
+    }
+
+    /** 告诉模型被丢弃的调用是哪个工具、哪个文件、已写到多长，便于按实际规模拆分。 */
+    static String describeTruncatedCalls(List<dev.codeharness.core.model.ToolCall> calls) {
+        return describeTruncatedCalls(calls, java.util.Map.of());
+    }
+
+    /** Falls back to the provider's truncation.* metadata when the partial calls themselves were dropped. */
+    static String describeTruncatedCalls(List<dev.codeharness.core.model.ToolCall> calls, java.util.Map<String, String> metadata) {
+        var summaries = new ArrayList<String[]>();
+        for (var call : calls) {
+            var matcher = PARTIAL_PATH.matcher(call.argumentsJson());
+            summaries.add(new String[] {call.name(), matcher.find() ? matcher.group(1) : null,
+                    String.valueOf(call.argumentsJson().length())});
+        }
+        if (summaries.isEmpty() && metadata != null) {
+            int count;
+            try { count = Integer.parseInt(metadata.getOrDefault("truncation.count", "0")); }
+            catch (NumberFormatException invalid) { count = 0; }
+            for (int i = 0; i < Math.min(count, 16); i++) {
+                String name = metadata.get("truncation." + i + ".name");
+                String chars = metadata.get("truncation." + i + ".argumentChars");
+                if (name == null || name.isBlank() || chars == null) continue;
+                summaries.add(new String[] {name, metadata.get("truncation." + i + ".path"), chars});
+            }
+        }
+        if (summaries.isEmpty()) return "";
+        StringBuilder text = new StringBuilder("\n被丢弃的调用：");
+        for (var summary : summaries) {
+            text.append("\n- ").append(summary[0]);
+            if (summary[1] != null) text.append("，目标文件 ").append(summary[1]);
+            text.append("，截断前已生成参数 ").append(summary[2]).append(" 字符");
+        }
+        return text.append("\n下一次单个工具调用的参数请控制在上述长度的三分之一以内。").toString();
+    }
+
     public void restoreContext(ContextSnapshot snapshot) { contextManager.restore(snapshot); }
 
     public AgentResult run(String task, AgentRunOptions options) {
@@ -79,6 +133,10 @@ public final class CodeAgent {
         TokenUsage usage = TokenUsage.ZERO;
         String lastText = "";
         int iterations = 0;
+        int silentToolTurns = 0;
+        int truncatedTurns = 0;
+        int executedToolTurns = 0;
+        boolean prematureStopNudged = false;
         AgentResult.Status status = AgentResult.Status.FAILED;
         String error = "";
 
@@ -113,15 +171,29 @@ public final class CodeAgent {
                 lastText = response.text();
                 notifySafely(() -> observer.onModelResponse(currentIteration, response));
                 ToolHistory.validateCalls(response.toolCalls());
+                if (response.finishReason() == FinishReason.LENGTH) {
+                    // 截断的工具调用参数不完整，不能执行也不进入历史；保留文字并要求模型拆小后重发。
+                    if (++truncatedTurns > MAX_TRUNCATION_RECOVERIES) {
+                        status = AgentResult.Status.FAILED;
+                        error = "模型输出连续 " + truncatedTurns + " 次被截断；请增大 max-output-tokens 后恢复任务。";
+                        break;
+                    }
+                    if (!response.text().isBlank())
+                        transcript.add(ChatMessage.assistant(response.text(), response.providerMetadata()));
+                    transcript.add(ChatMessage.user(truncationPrompt(response, truncatedTurns)
+                            + describeTruncatedCalls(response.toolCalls(), response.providerMetadata())));
+                    observer.onCheckpoint(List.copyOf(transcript));
+                    if (cancelled(options)) {
+                        status = AgentResult.Status.CANCELLED;
+                        break;
+                    }
+                    continue;
+                }
+                truncatedTurns = 0;
                 transcript.add(ChatMessage.assistantToolCalls(response.text(), response.toolCalls(), response.providerMetadata()));
                 observer.onCheckpoint(List.copyOf(transcript));
                 if (cancelled(options)) {
                     status = AgentResult.Status.CANCELLED;
-                    break;
-                }
-                if (response.finishReason() == FinishReason.LENGTH) {
-                    status = AgentResult.Status.FAILED;
-                    error = "模型输出被截断；请增大 max-output-tokens 后恢复任务。";
                     break;
                 }
                 if (response.finishReason() == FinishReason.CONTENT_FILTER) {
@@ -138,6 +210,12 @@ public final class CodeAgent {
                     if (response.finishReason() != FinishReason.STOP) {
                         status = AgentResult.Status.FAILED;
                         error = "厂商声明有工具调用，但未返回实际调用。";
+                    } else if (!prematureStopNudged && executedToolTurns == 0 && announcesNextStepOnly(response.text())) {
+                        // 只宣布“我先去看看”就停下、没有真正动手：提醒一次，避免空跑被当成完成。
+                        prematureStopNudged = true;
+                        transcript.add(ChatMessage.user(PREMATURE_STOP_PROMPT));
+                        observer.onCheckpoint(List.copyOf(transcript));
+                        continue;
                     } else {
                         notifySafely(() -> observer.onText(response.text()));
                         status = AgentResult.Status.COMPLETED;
@@ -148,6 +226,14 @@ public final class CodeAgent {
                     status = AgentResult.Status.CANCELLED;
                 }
                 if (status == AgentResult.Status.CANCELLED) break;
+                // 连续多轮只调工具不说话时，提醒模型先汇报进展，避免用户看不到执行到哪。
+                executedToolTurns++;
+                silentToolTurns = response.text().isBlank() ? silentToolTurns + 1 : 0;
+                if (silentToolTurns >= SILENT_TOOL_TURN_LIMIT) {
+                    transcript.add(ChatMessage.user("请先用一两句话总结目前已确认的进展和下一步，再继续。"));
+                    observer.onCheckpoint(List.copyOf(transcript));
+                    silentToolTurns = 0;
+                }
             }
             if (iterations == 0 && status == AgentResult.Status.FAILED && error.isBlank()) status = AgentResult.Status.CANCELLED;
         } catch (Exception failure) {
@@ -157,6 +243,17 @@ public final class CodeAgent {
         }
         return new AgentResult(status, lastText, error, iterations, usage,
                 Duration.ofNanos(Math.max(0, System.nanoTime() - started)), transcript);
+    }
+
+    /** 判断回复是否只是“下一步打算”而没有实质结论，例如“我先定位相关源码与测试”。 */
+    static boolean announcesNextStepOnly(String text) {
+        if (text == null) return false;
+        String t = text.strip();
+        if (t.isEmpty() || t.length() > 200) return false;
+        if (t.endsWith(":") || t.endsWith("：")) return true;
+        for (String cue : new String[] {"我先", "我将", "我会先", "接下来", "下一步", "让我", "首先我", "Let me", "I will", "I'll"})
+            if (t.contains(cue)) return true;
+        return false;
     }
 
     private void notifySafely(Runnable callback) {

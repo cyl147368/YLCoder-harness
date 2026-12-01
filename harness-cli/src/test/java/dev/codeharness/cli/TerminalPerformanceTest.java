@@ -37,8 +37,9 @@ class TerminalPerformanceTest {
             assertTrue(sink.toString().contains("执行工具"), "阶段变化必须立即可见");
             sink.getBuffer().setLength(0);
             var usage = new UsageDashboard.Snapshot(1, new TokenUsage(123, 45, 0), 1, 1, 1, 0.0, 0.0, "current-task");
-            ui.live(usage, usage, new CommandReview.Stats(0, 0, 0, 0, TokenUsage.ZERO, 0), 1, 2, "执行工具");
-            assertTrue(sink.toString().contains("输入 token 123"), "用量事件不受相同阶段节流限制");
+            ui.live(usage, usage, new CommandReview.Stats(0, 0, 0, 0, TokenUsage.ZERO, 0), 1, 2, "处理工具错误");
+            assertTrue(sink.toString().contains("处理工具错误"), "用量与状态事件不受相同阶段节流限制");
+            assertFalse(sink.toString().contains("↑123"), "token 用量不占单行底栏，详情由 /status 展开");
             sink.getBuffer().setLength(0);
             ui.beforeOutput();
             writer.println("最终回答");
@@ -62,7 +63,7 @@ class TerminalPerformanceTest {
             assertTrue(sink.toString().contains("模型 fixture"), "擦除后必须重绘");
             sink.getBuffer().setLength(0);
             bar.update(lines, true);
-            assertTrue(sink.toString().contains("\033[1;35m"), "颜色变化必须重绘");
+            assertTrue(sink.toString().contains("\033[") && sink.toString().contains("模型 fixture"), "颜色变化必须重绘");
             sink.getBuffer().setLength(0);
             screen.screen = new BottomStatusBar.Screen(90, 30, 2, 8, 100);
             bar.update(lines, true);

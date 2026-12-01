@@ -83,7 +83,7 @@ public final class WorkspaceTools {
     private static ToolRegistry createWithCommandApproval(Path workspace, CommandApproval approval, Duration timeout, ToolOutputStore outputStore) throws Exception {
         WorkspaceTools tools = new WorkspaceTools(workspace, approval, timeout, outputStore);
         return new ToolRegistry(List.of(tools.new ListFiles(), tools.new SearchFiles(), tools.new ReadFile(),
-                tools.new WriteFile(), tools.new EditFile(), tools.new Changes(), tools.new RunCommand(), new RepositoryMap(tools.root)));
+                tools.new WriteFile(), tools.new EditFile(), tools.new Changes(), tools.new DiscardNewFile(), tools.new RunCommand(), new RepositoryMap(tools.root)));
     }
 
     private Path resolve(String relative, boolean allowMissing) throws Exception {
@@ -374,6 +374,30 @@ public final class WorkspaceTools {
         }
     }
 
+    /** 只撤销本次会话新建的文件；已存在文件没有删除通道。 */
+    private final class DiscardNewFile implements Tool {
+        public ToolDefinition definition() { return WorkspaceTools.this.definition("discard_new_file", "删除本次会话中通过 write_file 新建的文件，用于清理临时校验文件；会话开始前已存在的文件一律拒绝删除。", Map.of("path", stringProp("相对于工作区的文件")), "path"); }
+        public String execute(String input) throws Exception {
+            JsonNode node = args(input);
+            Path file = resolve(required(node, "path"), false);
+            if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new SecurityException("discard_new_file 只能删除普通文件");
+            synchronized (changes) {
+                if (!changes.isCreated(file)) throw new SecurityException("只能删除本次会话中新建的文件；已存在的文件不能删除");
+                Files.delete(file);
+                changes.forget(file);
+                return "已删除新建文件 " + UnifiedDiff.quoted(display(file)) + "\n";
+            }
+        }
+    }
+
+    private String pendingCreatedHint() {
+        synchronized (changes) {
+            List<String> names = changes.createdPaths().stream()
+                    .filter(path -> Files.exists(path, LinkOption.NOFOLLOW_LINKS)).map(this::display).toList();
+            return names.isEmpty() ? "" : "；本次新建且仍存在的文件：" + String.join("、", names) + "。若只是临时校验文件，请用 discard_new_file 清理";
+        }
+    }
+
     private final class Changes implements Tool {
         public ToolDefinition definition() {
             return WorkspaceTools.this.definition("changes", "报告当前工作区工具注册表成功写入或编辑路径的净变更，输出大小受限。恢复会话时不会保留这些基线。", Map.of());
@@ -417,7 +441,7 @@ public final class WorkspaceTools {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException("命令在审批前被中断");
             CommandApproval.Decision decision = approval.approve(new CommandApproval.Request(root, command));
             if (decision == null || !decision.approved()) {
-                throw new SecurityException("命令未获批准");
+                throw new SecurityException("命令未获批准" + pendingCreatedHint());
             }
             if (decision.nativeQuery() != null) {
                 NativeReadOnlyQuery.Plan plan = decision.nativeQuery();

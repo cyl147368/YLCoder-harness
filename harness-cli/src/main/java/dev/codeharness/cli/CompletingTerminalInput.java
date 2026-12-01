@@ -76,6 +76,17 @@ final class CompletingTerminalInput implements TerminalInput {
         keys.bind(new org.jline.reader.Reference("ylc-double-escape"), "\033\033");
         keys.bind(new org.jline.reader.Reference("ylc-approval-toggle"), "\033[Z");
         keys.bind(new org.jline.reader.Reference("ylc-approval-toggle"), "\033m");
+        // Ctrl+J / Alt+Enter insert a newline; Enter with more input already queued (a paste) does too.
+        reader.getWidgets().put("ylc-newline", () -> { reader.getBuffer().write('\n'); return true; });
+        reader.getWidgets().put("ylc-accept", () -> {
+            if (pendingInput()) reader.getBuffer().write('\n');
+            else reader.callWidget(LineReader.ACCEPT_LINE);
+            return true;
+        });
+        keys.bind(new org.jline.reader.Reference("ylc-newline"), "\n");
+        keys.bind(new org.jline.reader.Reference("ylc-newline"), "\033\r");
+        keys.bind(new org.jline.reader.Reference("ylc-accept"), "\r");
+        reader.setOpt(LineReader.Option.BRACKETED_PASTE);
     }
 
     private boolean escapeLine(boolean twice) {
@@ -84,6 +95,11 @@ final class CompletingTerminalInput implements TerminalInput {
         reader.getBuffer().clear();
         reader.callWidget(LineReader.ACCEPT_LINE);
         return true;
+    }
+
+    private boolean pendingInput() {
+        try { return terminal.reader().peek(15) >= 0; }
+        catch (IOException failure) { return false; }
     }
 
     @Override public boolean isTerminal() { return true; }

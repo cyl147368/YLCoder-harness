@@ -69,6 +69,17 @@ final class StreamingOutput {
         return enabled && !text.isEmpty() && displayedResponse.equals(text);
     }
 
+    /** 丢弃尚未渲染的缓冲文本；调用方已用其他样式展示过这段内容。 */
+    synchronized void discard() {
+        current.setLength(0);
+        displayedResponse = "";
+        if (lineOpen) {
+            output.println();
+            output.flush();
+            lineOpen = false;
+        }
+    }
+
     synchronized void finishLine() {
         if (markdown && enabled && !current.isEmpty()) {
             output.print(MarkdownRenderer.render(current.toString(), color, indent));

@@ -188,7 +188,7 @@ class StreamFallbackTest {
         replies.add(sse(event(tool("committed", "kept.txt"), "tool_calls") + "data: [DONE]\n\n"));
         replies.add(http400 ? recoverableFailure(true) : sse(event(tool("uncommitted", "must-not-exist.txt"), null) + ERROR));
         replies.add(answer());
-        Result result = run(new Input("修改一次", "/exit"), false);
+        Result result = run(new Input("修改一次", "/status", "/exit"), false);
         assertEquals(0, result.code, result.err);
         assertEquals(3, requests.size());
         assertSameRequest(1, 2);
@@ -198,7 +198,7 @@ class StreamFallbackTest {
         var history = store.load(store.recent(20).getFirst().id()).transcript();
         assertEquals(1, history.stream().filter(message -> message.role() == dev.codeharness.core.model.ChatMessage.Role.TOOL).count());
         assertFalse(requests.getLast().toString().contains("uncommitted"));
-        assertTrue(result.out.contains("3次主模型"), result.out);
+        assertTrue(result.out.contains("3 次（含审核）"), result.out);
     }
 
     @ParameterizedTest

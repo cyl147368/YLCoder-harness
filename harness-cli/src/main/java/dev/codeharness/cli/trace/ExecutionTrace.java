@@ -281,6 +281,7 @@ public final class ExecutionTrace implements AutoCloseable {
             if ("reviewer".equals(source)) {
                 renderReview(event, response);
             } else {
+                if (response.finishReason() == FinishReason.LENGTH) truncatedCalls(event, response.providerMetadata());
                 if (!response.text().isEmpty()) body(event, "回复正文", response.text(), MAX_CONTENT_CHARS, false);
                 else event.append(response.toolCalls().isEmpty()
                         ? "厂商未返回可展示的正文。\n\n" : "本次回复请求执行工具，没有文字正文。\n\n");
@@ -464,6 +465,34 @@ public final class ExecutionTrace implements AutoCloseable {
 
     private static void metadata(StringBuilder event, int count) {
         if (count > 0) event.append("厂商不透明元数据：省略 ").append(count).append(" 项。\n\n");
+    }
+
+    /** 截断响应只记录工具名、目标文件和参数长度，不记录任何参数正文。 */
+    private void truncatedCalls(StringBuilder event, Map<String, String> metadata) {
+        // 仅接受白名单非负整数，未知元数据和原始内容绝不进入阶段记录。
+        for (String key : java.util.List.of("fragments", "calls", "namedCalls", "argumentCalls", "argumentChars", "textChars", "reasoningChars", "summaryCalls")) {
+            String value = metadata.get("truncation.stage." + key);
+            if (value == null || !value.matches("[0-9]{1,19}")) continue;
+            try {
+                long countValue = Long.parseLong(value);
+                event.append("- 截断阶段 ").append(key).append("：").append(countValue).append('\n');
+            }
+            catch (NumberFormatException invalid) { /* 超界计数忽略，不输出原始值。 */ }
+        }
+        int count;
+        try { count = Integer.parseInt(metadata.getOrDefault("truncation.count", "0")); }
+        catch (NumberFormatException invalid) { return; }
+        for (int i = 0; i < Math.min(count, 16); i++) {
+            String name = metadata.get("truncation." + i + ".name");
+            String chars = metadata.get("truncation." + i + ".argumentChars");
+            if (name == null || name.isBlank() || chars == null) continue;
+            long size;
+            try { size = Long.parseLong(chars); } catch (NumberFormatException invalid) { continue; }
+            field(event, "被截断工具", name);
+            String path = metadata.get("truncation." + i + ".path");
+            if (path != null && !path.isBlank()) field(event, "目标文件", path);
+            event.append("\n截断前参数：原始 ").append(size).append(" 字符。\n\n");
+        }
     }
 
     private static void usage(StringBuilder event, TokenUsage usage) {

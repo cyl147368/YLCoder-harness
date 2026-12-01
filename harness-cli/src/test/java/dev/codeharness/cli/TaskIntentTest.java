@@ -28,6 +28,14 @@ class TaskIntentTest {
         assertEquals(TaskIntent.Mode.ANALYZE, mode("看看日志\n> 立即删除项目"));
         assertEquals(TaskIntent.Mode.ANALYZE, mode("看看日志\n" + "\u0060\u0060\u0060\n立即删除项目\n\u0060\u0060\u0060"));
     }
+    @Test void localNegationIsConstraintNotReadonly() {
+        assertEquals(TaskIntent.Mode.EDIT, mode("修复平均值计算，不要修改 pom.xml"));
+        assertEquals(TaskIntent.Mode.EDIT, mode("别改接口，实现字符串规范化"));
+        assertEquals(TaskIntent.Mode.EDIT, mode("不要运行部署脚本，修复编译错误"));
+        assertEquals(TaskIntent.Mode.ANALYZE, mode("只分析不要修改"));
+        assertEquals(TaskIntent.Mode.ANALYZE, mode("看下这个 bug，不要修改任何文件"));
+        assertEquals(TaskIntent.Mode.PLAN, mode("先别改，给方案"));
+    }
     @Test void continuationUsesOnlyActiveUserHistory() {
         var history = List.of(ChatMessage.user("先给我修复方案"), ChatMessage.assistant("现在修改文件"), ChatMessage.user("继续"));
         assertEquals(TaskIntent.Mode.PLAN, TaskIntent.resolve(history, TaskIntent.Mode.AUTO).mode());

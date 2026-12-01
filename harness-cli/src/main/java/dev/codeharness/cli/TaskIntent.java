@@ -7,6 +7,16 @@ import java.util.Set;
 
 /** 本地有界分流；不确定时交给主模型，不把工具输出当成用户授权。 */
 final class TaskIntent {
+    /** 针对整个任务的只读说法；“不要修改 pom.xml”这类只限定某个对象的不算。 */
+    private static final java.util.regex.Pattern WHOLE_READONLY = java.util.regex.Pattern.compile(
+            "(?s).*(?:只读|仅分析|只分析|read.only).*"
+            + "|.*(?:不要|别|不许|无需|先不|先别)(?:修改|改动|改|写入|动)(?:任何)?(?:文件|代码|项目)?(?:[，。,;；!！]|$).*"
+            + "|.*(?:不要|别|不许|无需|先不|先别)(?:执行|运行)(?:[，。,;；!！]|$).*"
+            + "|.*do not (?:edit|modify|execute|change)(?: any)?(?: files?| code)?(?:[,;.!]|$).*");
+    /** 局部否定约束，剔除后再判断任务意图。 */
+    private static final java.util.regex.Pattern LOCAL_NEGATION = java.util.regex.Pattern.compile(
+            "(?:不要|别|不许|无需|先不|先别)(?:修改|改动|改|写入|执行|运行|动)[^，。,;；\\n]*"
+            + "|do not (?:edit|modify|execute|run|touch|change)[^,;.\\n]*");
     enum Mode { AUTO, CHAT, ANALYZE, PLAN, EDIT, EXECUTE }
     record Decision(Mode mode, String reason) {
         String id() { return mode.name().toLowerCase(Locale.ROOT); }
@@ -52,8 +62,9 @@ final class TaskIntent {
     }
     private static Mode classify(String text) {
         if (text.matches("(?:你好|您好|嗨|hi|hello|谢谢|thanks)[。.!！\\s]*")) return Mode.CHAT;
-        if (text.matches("(?s).*(?:不要|别|不许|无需|先不)(?:修改|改动|改|写入|执行|运行).*|.*(?:只读|仅分析|只分析|read.only|do not (?:edit|modify|execute)).*")) return Mode.ANALYZE;
-        if (text.matches("(?s).*(?:先给.*方案|先.*设计|给我.*方案|制定计划|只.*方案|plan only|propose a plan).*")) return Mode.PLAN;
+        if (text.matches("(?s).*(?:先给.*方案|先.*设计|给我.*方案|给.{0,6}方案|制定计划|只.*方案|plan only|propose a plan).*")) return Mode.PLAN;
+        if (WHOLE_READONLY.matcher(text).matches()) return Mode.ANALYZE;
+        text = LOCAL_NEGATION.matcher(text).replaceAll(" ");
         if (text.matches("(?s).*(?:怎么|如何|为什么|怎样|是什么|啥意思|how (?:to|do|can)|why).*")) return Mode.ANALYZE;
         if (text.matches("(?s).*(?:修复|修改|实现)(?:了|完了|好了)(?:吗|么).*")) return Mode.ANALYZE;
         if (text.matches("(?s)(?:请)?(?:解释|分析|查看|看看|看(?:一)?下).*(?:实现原理|实现逻辑|修复记录|修改记录).*")) return Mode.ANALYZE;

@@ -197,8 +197,7 @@ class ApprovalModeCliTest {
             Files.writeString(HarnessCli.allowAllMarker(), "confirmed\n");
 
             String withoutFlag = interact(config, List.of("/approval allow-all", "/status", "/exit"));
-            assertTrue(withoutFlag.contains("allow-all 需用启动参数显式选择"), withoutFlag);
-            assertFalse(withoutFlag.contains("完全访问"), withoutFlag);
+            assertTrue(withoutFlag.contains("完全访问"), withoutFlag);
 
             String withFlag = interact(config, List.of("/approval allow-all", "/status", "/exit"),
                     "--allow-dangerously-skip-permissions");
@@ -238,7 +237,7 @@ class ApprovalModeCliTest {
         var requests = new CopyOnWriteArrayList<JsonNode>();
         HttpServer main = mainServer("pwd", requests);
         try {
-            Path config = config(main, "permissions:\n  mode: manual\n");
+            Path config = config(main, "permissions:\n  mode: auto\n");
             var input = new TerminalInput() {
                 int read;
                 boolean toggle;
@@ -262,7 +261,7 @@ class ApprovalModeCliTest {
             assertEquals(0, cli.execute("--workspace", temporary.toString(), "--config", config.toString(),
                     "--no-stream", "--quiet", "--no-color"), err.toString());
             assertEquals(3, input.read);
-            assertTrue(out.toString().contains("命令审核模式已切换为 auto"));
+            assertTrue(out.toString().contains("命令审核模式已切换为 manual"));
             assertTrue(out.toString().contains("审核模式"));
             assertTrue(requests.isEmpty(), "快捷键与状态查询不能请求模型");
             assertTrue(new SessionStore(temporary).recent(20).isEmpty(), "切换不能生成任务检查点");

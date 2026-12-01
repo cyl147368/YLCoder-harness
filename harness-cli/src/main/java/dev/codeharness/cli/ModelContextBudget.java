@@ -15,9 +15,12 @@ final class ModelContextBudget {
         Integer mapped = model == null ? null : agent.modelContextWindows.get(model);
         Integer explicit = mapped != null ? mapped : agent.contextWindowTokens;
         Integer known = knownWindow(model);
-        int output = agent.maxOutputTokens == null ? 3000 : agent.maxOutputTokens;
+        int requested = agent.maxOutputTokens == null ? 16000 : agent.maxOutputTokens;
+        Integer fixedWindow = explicit != null ? explicit : known;
+        // 已知窗口时输出预留最多占窗口的四分之一，避免小窗口模型因预留过大而无法使用。
+        int output = fixedWindow == null ? requested : Math.max(1, Math.min(requested, fixedWindow / 4));
         long reserve = (long) output + agent.reasoningReserveTokens + agent.contextSafetyMarginTokens;
-        long window = explicit != null ? explicit : known != null ? known :
+        long window = fixedWindow != null ? fixedWindow :
                 Math.min(Integer.MAX_VALUE, (long) agent.contextBudgetTokens + reserve);
         long available = window - reserve;
         if (available < 64) throw new IllegalArgumentException("上下文窗口不足：输出、推理和安全预留后必须至少剩余 64 个输入 token");

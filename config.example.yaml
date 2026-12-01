@@ -60,7 +60,7 @@ agent:
   #   model: YOUR_SUMMARY_MODEL_ID
   #   api-format: responses
   max-tool-output-chars: 12000
-  max-output-tokens: 3000
+  max-output-tokens: 16000
 
 # 默认在当前工作区保存提示词、回复、错误和工具过程；交互中 /logs 查看位置。
 # 重复提示词用引用占位，工具结果截取摘要；不增加模型请求或消耗 token。
