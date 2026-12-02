@@ -37,6 +37,26 @@ class ShellPlanBoundaryTest {
         assertTrue(tooLong.reason().contains("4096"));
     }
 
+    /**
+     * Git for Windows 的 usr/bin 可能位于 mingw64 的上级（精简安装），旧实现只看
+     * mingw64/usr/bin，会说“固定 head/tail/wc 程序不可用”。这里用固定目录构造该布局，
+     * 直接验证层级查找，不依赖本机安装位置。
+     */
+    @Test void Git安装目录的两种usr_bin层级都能找到只读链程序() throws Exception {
+        boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+        Path fake = Files.createDirectories(temporary.resolve("git-root"));
+        Path mingw = Files.createDirectories(fake.resolve("mingw64/bin"));
+        Path tool = Files.createDirectories(fake.resolve("usr/bin")).resolve(windows ? "wc.exe" : "wc");
+        Files.writeString(tool, "#!/bin/sh" + System.lineSeparator() + "exit 0" + System.lineSeparator());
+        if (!windows) Files.setPosixFilePermissions(tool, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+        Path git = mingw.resolve(windows ? "git.exe" : "git");
+        Files.writeString(git, "stub");
+        var method = ReadOnlyCommandGate.class.getDeclaredMethod("companionTool", Path.class, String.class);
+        method.setAccessible(true);
+        assertEquals(tool.toRealPath(), method.invoke(null, git, "wc"),
+                "mingw64 上级的 usr/bin 也必须被找到");
+    }
+
     @Test void 文件统计保留中文空格参数并验证实际字节数() throws Exception {
         Path workspace = Files.createDirectory(temporary.resolve("files")).toRealPath();
         Files.writeString(workspace.resolve("中文 readme.md"), "abc\n", StandardCharsets.UTF_8);

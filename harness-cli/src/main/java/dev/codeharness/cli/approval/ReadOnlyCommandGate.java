@@ -298,7 +298,7 @@ final class ReadOnlyCommandGate {
                 configuration.append(git.configuration());
                 appendExecutableIdentity(configuration, Path.of(planned.getFirst()));
             } else {
-                Path tool = companionTool(ReadOnlyCommandGate.installedGit(workspace), words.getFirst());
+                Path tool = readOnlyChainTool(workspace, words.getFirst());
                 // Windows 系统 find 是文本筛选器，不能替代模型请求的类 Unix 目录查询。
                 if (tool == null && classify && !(isWindows() && words.getFirst().equals("find")))
                     tool = installedTool(workspace, words.getFirst());
@@ -358,7 +358,12 @@ final class ReadOnlyCommandGate {
     private static Path companionTool(Path git, String name) {
         var candidates = new ArrayList<Path>();
         if (isWindows() && git != null && git.getParent() != null && git.getParent().getParent() != null) {
-            candidates.add(git.getParent().getParent().resolve("usr/bin").resolve(name + ".exe"));
+            Path root = git.getParent().getParent();
+            // Git for Windows 的发行与精简安装把 usr/bin 放在不同层级；
+            // 只看 mingw64/bin 的父目录会在 usr/bin 位于其上级时漏掉这些程序。
+            candidates.add(root.resolve("usr/bin").resolve(name + ".exe"));
+            candidates.add(root.getParent() == null ? root.resolve("usr/bin").resolve(name + ".exe")
+                    : root.getParent().resolve("usr/bin").resolve(name + ".exe"));
         }
         if (!isWindows()) {
             candidates.add(Path.of("/usr/bin", name));
@@ -373,9 +378,18 @@ final class ReadOnlyCommandGate {
         return null;
     }
 
+    /**
+     * 只读链需要的 wc/head/tail/ls。先看 Git 安装目录，再回退到调用者 PATH 中工作区外的
+     * 真实文件；两条路都保持“不搜索工作区、不执行工作区内程序”的既有约束。
+     */
+    private static Path readOnlyChainTool(Path workspace, String name) {
+        Path companion = companionTool(installedGit(workspace), name);
+        return companion != null ? companion : installedTool(workspace, name);
+    }
+
     private static List<String> listingArguments(Path workspace, List<String> words,
                                                   StringBuilder configuration) throws IOException {
-        Path ls = companionTool(installedGit(workspace), "ls");
+        Path ls = readOnlyChainTool(workspace, "ls");
         if (ls == null || ls.startsWith(workspace)) throw new GitStatusConfig.Ineligible(
                 "未找到工作区外的 ls 程序，需要人工确认");
         var result = new ArrayList<String>();

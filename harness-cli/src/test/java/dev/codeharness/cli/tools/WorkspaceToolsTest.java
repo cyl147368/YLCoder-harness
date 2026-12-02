@@ -350,6 +350,10 @@ class WorkspaceToolsTest {
         int index = result.indexOf(marker);
         assertTrue(index >= 0, result);
         long pid = Long.parseLong(result.substring(index + marker.length()).lines().findFirst().orElseThrow().trim());
+        // 清理在守护线程上异步进行：先给出有界等待时间，再断言子进程确实终止。
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false) && System.nanoTime() < deadline)
+            Thread.sleep(50);
         assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false), "超时后子进程仍存活：" + pid);
     }
 
