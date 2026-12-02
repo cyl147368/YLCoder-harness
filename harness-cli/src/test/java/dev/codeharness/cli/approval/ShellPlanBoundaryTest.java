@@ -51,9 +51,11 @@ class ShellPlanBoundaryTest {
         if (!windows) Files.setPosixFilePermissions(tool, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
         Path git = mingw.resolve(windows ? "git.exe" : "git");
         Files.writeString(git, "stub");
+        // companionTool 按平台固定选择 .exe 后缀；与运行平台无关地验证“上级 usr/bin”这一层级。
+        String name = windows ? "wc" : "wc.exe";
         var method = ReadOnlyCommandGate.class.getDeclaredMethod("companionTool", Path.class, String.class);
         method.setAccessible(true);
-        assertEquals(tool.toRealPath(), method.invoke(null, git, "wc"),
+        assertEquals(tool.toRealPath(), method.invoke(null, git, name),
                 "mingw64 上级的 usr/bin 也必须被找到");
     }
 
