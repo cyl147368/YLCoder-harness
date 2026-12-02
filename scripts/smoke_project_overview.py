@@ -129,7 +129,9 @@ def scenario(java, jar, protocol, loaded, legacy, evidence_dir):
                 (workspace / 'src' / f'Source{i:04d}.java').write_text(code, encoding='utf-8')
             cfg = {'provider': 'openai-compatible', 'api-format': protocol, 'model': 'fixture-model',
                    'base-url': f'http://127.0.0.1:{server.server_port}/v1', 'api-key': KEY,
-                   'web': {'enabled': False}, 'agent': {'context-budget-tokens': 50000,
+                   # 系统提示词缩减后，50000 预算已容纳 29 条预置历史而不触发语义压缩；
+                   # 这里下调到 30000，继续验证“有历史时必须压缩并保留原始要求”。
+                   'web': {'enabled': False}, 'agent': {'context-budget-tokens': 30000,
                    'token-counter': 'utf16', 'max-output-tokens': 1000, 'max-tool-output-chars': 12000,
                    'context-recent-turns': 4, 'context-summary-max-tokens': 1500,
                    'context-summarizer': {'model': 'summary-fixture-model', 'api-key': SUMMARY_KEY}}}
@@ -144,7 +146,8 @@ def scenario(java, jar, protocol, loaded, legacy, evidence_dir):
                         'model': 'fixture-model', 'status': 'COMPLETED', 'updatedAt': datetime.now(timezone.utc).isoformat(),
                         'transcript': history}
                 (sessions / (ident + '.json')).write_text(json.dumps(seed, ensure_ascii=False), encoding='utf-8')
-            args = ['resume', ident, '看一下当前项目'] if loaded else ['run', '看一下当前项目']
+            # 本脚本验收只读分析路径；默认意图已是 edit，这里显式要求 analyze。
+            args = (['resume', ident, '看一下当前项目'] if loaded else ['run', '看一下当前项目']) + ['--intent', 'analyze']
             output, elapsed = launch(java, jar, workspace, home, config, args)
             assert not errors, errors
             assert stages[0] == 5

@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "createdAt": "2026-10-15T05:52:35.988735+00:00",
+  "createdAt": "2026-12-02T03:14:43.357860+00:00",
   "mode": "offline-exact-local-tokenization",
   "scope": "使用 Jtokkit cl100k_base/o200k_base 对固定英文、中文语料精确本地分词；不代表 CodeGo 计费、模型输出或多轮任务总消耗。文档和注释不会自动作为每次请求的输入。各类别存在内容重叠，不能相加推断单次调用费用。",
   "corpusSha256": "707ae70279645b64cc2ef626670cad0aa57740950828dc0554750d9a190cc9ad",
-  "artifactSha256": "237dad5dd6cd78598060e3ceafa0900bf4a2d6b21f8980d10535c87216f14732",
-  "scriptSha256": "c7ce4553b0a3958aded071867cb08b6cdf0296783ef2cd1917913dff36861363",
+  "artifactSha256": "0dfd13c834abf5e83f3119db404f456b9b0493b294b519d3d09850b3c3d8c9c5",
+  "scriptSha256": "593a8f12443cbfb585faef9e0ffaa715239d98d2cb5d7705fe87da5948d5c0b5",
   "capture": {
     "mode": "two-real-cli-processes-localhost-only",
     "requests": 2,

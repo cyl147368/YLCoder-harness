@@ -30,7 +30,8 @@ class Provider(BaseHTTPRequestHandler):
         cycle = len(self.server.requests)
         if getattr(self.server, 'status_case', False):
             if cycle == 1:
-                self.send_error(503, 'Service Unavailable', '临时夹具失败')
+                # 422 属于不重试、不降级的明确失败，保证“首个任务失败”只消耗一次请求。
+                self.send_error(422, 'Unprocessable Entity', '临时夹具失败')
                 return
             response = json.dumps({'choices': [{'message': {'role': 'assistant', 'content': '已恢复后续任务。'},
                                                 'finish_reason': 'stop'}]}).encode()
@@ -129,13 +130,13 @@ def main():
             assert '› ' in stdout, '交互提示符应使用精简标记'
             for index, region in enumerate(stdout.split('› ')[:-1]):
                 footer = '\n'.join(line.strip() for line in region.splitlines() if line.strip())
-                footer = '\n'.join(footer.splitlines()[-5:])
-                for marker in ('模型', 'interactive-fixture', '厂商', '127.0.0.1', '输入 token',
-                               '输出 token', '缓存 token', '缓存命中率'):
-                    assert marker in footer, ('第几个提示符', index + 1, '缺少底部状态字段', marker, footer)
+                footer = '\n'.join(footer.splitlines()[-3:])
+                assert '状态' in footer, ('第几个提示符', index + 1, '缺少紧凑状态区', footer)
+                assert re.search(r'[○●] \S+ · [0-9]+\.[0-9]s · interactive-fixture', footer), (
+                    '第几个提示符', index + 1, '缺少活动、耗时或模型', footer)
             assert '本轮统计' not in stdout + stderr, '交互轮次不能展开旧版大统计面板'
             assert stdout.count('── 进程累计 ──') == 1, '累计详情仅由显式 /status 展开'
-            assert any(marker in stdout for marker in ('Enter a coding task.', '请输入编程任务。'))
+            assert '◆ ylc' in stdout and '命令  /project' in stdout, '启动界面缺少品牌行或快捷命令'
             assert any(marker + first['id'] in stdout for marker in ('Resume with: ylc resume ', '继续会话：ylc resume '))
             assert re.search(r'^\s*会话\s+' + re.escape(first['id']) + r'（已保存）\s*$',
                              stdout, re.MULTILINE), '/status 必须展示完整已保存会话 ID'

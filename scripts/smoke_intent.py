@@ -33,7 +33,9 @@ def verify(launcher=None):
         with ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             (workspace / 'fixture.yaml').write_text('provider: openai-compatible\nmodel: fixture\napi-key: local-fixture\nbase-url: http://127.0.0.1:' + str(server.server_port) + '/v1\nweb:\n  enabled: false\ntrace:\n  enabled: false\n', encoding='utf-8')
-            result = invoke(launch, workspace, home, '/intent\n你好\n先给我修复方案\n继续\n可以开始实现\n/intent analyze\n任务\n/exit\n')
+            # 默认意图已改为 edit；本脚本验证本地规则分流，明确启用 auto。
+            result = invoke(launch, workspace, home,
+                            '/intent auto\n你好\n先给我修复方案\n继续\n可以开始实现\n/intent analyze\n任务\n/exit\n')
             assert result.returncode == 0, result.stdout + result.stderr
             assert len(requests) == 5, len(requests)
             schemas = [r.get('tools', []) for r in requests]

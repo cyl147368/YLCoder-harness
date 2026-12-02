@@ -119,8 +119,10 @@ def main():
             raise
         return
     cases = [(['doctor'], 0, ['厂商适配器：', '此检查不验证厂商连接。API 凭据可从配置文件或环境变量读取。']),
-             (['--help'], 0, ['用法：ylc', '选项：', '精简的 Java 编程智能体。']),
-             (['--invalid-encoding-option'], 2, ['用法：ylc', '选项：'])]
+             # 帮助正文可能因窗口宽度折行，只断言首行标题与段标题。
+             (['--help'], 0, ['用法：', '选项：']),
+             # 未安装/安装版的帮助尾部行数不同；错误首行是稳定断言。
+             (['--invalid-encoding-option'], 2, ["Unknown option: '--invalid-encoding-option'"])]
     results = []
     with tempfile.TemporaryDirectory(prefix='harness-console-') as temporary:
         for codepage in (936, 65001):

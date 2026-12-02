@@ -235,7 +235,9 @@ def main():
     parser.add_argument('--repeat', type=int, default=1)
     parser.add_argument('--task', choices=[task['id'] for task in TASKS], help='仅运行一个任务，仍成对比较 baseline/compact')
     parser.add_argument('--baseline-budget', type=int, default=48000)
-    parser.add_argument('--compact-budget', type=int, default=4000)
+    # 默认意图为 edit 后工具结构更大（o200k 约 1.0k、cl100k 约 1.1k token），
+    # 4k 预算会在压缩后只剩几百 token 而失败；16k 仍小于 baseline 48k。
+    parser.add_argument('--compact-budget', type=int, default=16000)
     parser.add_argument('--max-iterations', type=int, default=24)
     parser.add_argument('--timeout', type=int, default=120)
     parser.add_argument('--no-stream', action='store_true', help='两种方案都使用同步补全')

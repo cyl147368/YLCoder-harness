@@ -41,6 +41,14 @@ def parse_cli_usage_summary(stderr):
     )
     legacy = [match for pattern in patterns for match in re.finditer(pattern, text, re.MULTILINE)]
     activities = r'已回复|完成|本轮完成|达到调用上限|已取消|未完成'
+    number = r'(?:0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+)'
+    # 当前格式：任务收尾一行，例如“✓ 已回复 · 1次请求 · 未调用工具 · ↑12 ↓3 · 缓存 — 未报告 · 0.6 秒”。
+    current_pattern = re.compile(
+        rf'^  [✓✗!] (?P<activity>{activities}) · (?P<main>[0-9]+)次请求'
+        r'(?:/(?P<review>[0-9]+)次审核)? · (?P<tools>未调用工具|[0-9]+次工具)'
+        rf' · ↑(?P<input>{number}|[^·\r\n]+?) ↓(?P<output>{number}|[^·\r\n]+?)'
+        r' · 缓存 [^·\r\n]+? · [0-9]+\.[0-9] 秒\r?$', re.MULTILINE)
+    current = list(current_pattern.finditer(text))
     headers_patterns = (
         rf'^  ── 状态 · (?P<activity>{activities}) ──\r?\n',
         rf'^  (?P<activity>{activities})\r?\n',
@@ -52,20 +60,34 @@ def parse_cli_usage_summary(stderr):
         r'  (?P=activity) · (?P<main>[0-9]+)次主模型/(?P<review>[0-9]+)次审核 · '
         r'(?P<tools>未调用工具|[0-9]+次工具) · [0-9]+\.[0-9] 秒'
         r'(?: · 审核复用[0-9]+/人工[0-9]+)?\r?$')
-    compact = [match for header in headers_patterns
-               for match in re.finditer(header + body, text, re.MULTILINE)]
+    panels = [match for header in headers_patterns
+              for match in re.finditer(header + body, text, re.MULTILINE)]
     headers = len(re.findall(rf'^  (?:── 状态 · |(?:{activities})\r?$)', text, re.MULTILINE))
     if headers:
         # 不从多个任务、部分状态或混合版本的输出中挑选一个看似完整的汇总。
-        if headers != 1 or len(compact) != 1 or legacy:
+        if headers != 1 or len(panels) != 1 or legacy or current:
             return None
-        summary = compact[0]
-        if (summary['main'], summary['review'], summary['tools']) != ('1', '0', '未调用工具'):
+        panels = [panels[0]]
+    if current:
+        # 多任务输出、混入旧格式或非单请求的汇总都不能当成一次完整测量。
+        if len(current) != 1 or legacy or panels:
             return None
-        number = r'(?:0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+)'
+        summary = current[0]
+        if summary['activity'] not in ('已回复', '完成', '本轮完成'):
+            return None
+        if summary['main'] != '1' or summary['review'] or summary['tools'] != '未调用工具':
+            return None
         values = [summary['input'], summary['output']]
         if not all(re.fullmatch(number, value) for value in values):
             return None  # “未报告”和“部分”均不能作为完整分项相加。
+        return sum(int(value.replace(',', '')) for value in values)
+    if panels:
+        summary = panels[0]
+        if (summary['main'], summary['review'], summary['tools']) != ('1', '0', '未调用工具'):
+            return None
+        values = [summary['input'], summary['output']]
+        if not all(re.fullmatch(number, value) for value in values):
+            return None
         return sum(int(value.replace(',', '')) for value in values)
     return int(legacy[0][1]) if len(legacy) == 1 else None
 

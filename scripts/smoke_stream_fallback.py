@@ -120,7 +120,7 @@ def main():
                 for attempt, delay in enumerate((1, 2, 4), 1):
                     assert f'正在自动改用非流式重试（{attempt}/3），等待 {delay} 秒' in completed.stderr
                 assert 'param=max_tokens' in completed.stderr
-                assert '4次主模型' in completed.stdout
+                assert '4次请求' in completed.stdout
                 assert completed.stdout.count('自动重试已完成') == (0 if always_fail else 1)
             results.append({'failure': failure_kind, 'mode': mode, 'requests': len(server.requests),
                             'checkpoint': saved['status'], 'intervalSeconds': [round(gap, 3) for gap in gaps], 'passed': True})

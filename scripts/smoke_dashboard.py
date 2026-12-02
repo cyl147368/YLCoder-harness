@@ -17,7 +17,8 @@ MODEL = 'dashboard-fixture'
 PROVIDER = 'openai-compatible'
 ENDPOINT_PATH = '/dashboard-endpoint-private-marker/v1'
 KEY_ENV = 'YLC_DASHBOARD_UNUSED_KEY'
-SAFE_COMMAND = 'dir /b' if os.name == 'nt' else 'pwd'
+# pwd/dir 由本地快速路径直接放行；date/Get-Date 才会调用审核模型。
+SAFE_COMMAND = 'Get-Date' if os.name == 'nt' else 'date'
 PRIVATE_TASK = '只属于主任务的内容；保留 "带空格的文字" 和 C:\\中文目录\\space name\\file.txt。'
 MISSING = object()
 
@@ -74,23 +75,26 @@ class FixtureHandler(BaseHTTPRequestHandler):
             index = len(self.server.requests) - 1
             assert index < len(self.server.responses), '出现未预期的额外模型请求'
             response = self.server.responses[index]
+            # 主智能体请求携带工具定义；审核子 agent 的请求既没有工具也看不到完整主任务。
             if request.get('tools'):
                 tasks = [message['content'] for message in request['messages'] if message['role'] == 'user']
                 assert tasks and tasks == self.server.tasks[:len(tasks)], ('中文主任务或参数引用发生变化', tasks)
                 self.server.observed_tasks.update(tasks)
-            if self.server.case == 'review-included' and index == 1:
-                assert not request.get('tools'), '审核子 agent 不应获得执行工具'
-                assert 1 <= request['max_tokens'] <= 96
-                assert '只属于主任务的内容' not in json.dumps(request, ensure_ascii=False)
-                assert SAFE_COMMAND in json.dumps(request, ensure_ascii=False)
-            elif index and response['choices'][0]['message']['content']:
-                assert request.get('tools'), '主智能体请求应包含工具定义'
-                if self.server.case == 'review-included':
-                    results = [message['content'] for message in request['messages'] if message['role'] == 'tool']
-                    assert len(results) == 1 and '退出码：0' in results[0], results
-                elif self.server.case in ('interactive', 'weighted-cache', 'partial-cache'):
-                    assert any(message['role'] == 'tool' and 'dashboard marker' in message['content']
-                               for message in request['messages']), '文件工具结果没有回传给模型'
+                if index and response['choices'][0]['message']['content']:
+                    if self.server.case == 'review-included':
+                        results = [message['content'] for message in request['messages'] if message['role'] == 'tool']
+                        assert len(results) == 1 and '退出码：0' in results[0], results
+                    elif self.server.case in ('interactive', 'weighted-cache', 'partial-cache'):
+                        assert any(message['role'] == 'tool' and 'dashboard marker' in message['content']
+                                   for message in request['messages']), '文件工具结果没有回传给模型'
+            else:
+                assert self.server.case == 'review-included', '只有审核子 agent 可以不带工具定义'
+                assert index == 1, index
+                assert 1 <= request['max_tokens'] <= 192
+                payload = json.dumps(request, ensure_ascii=False)
+                # 审核只拿到命令、工作区、执行参数和有界用户摘要；工具结果与助手正文不转发。
+                assert SAFE_COMMAND in payload and 'command' in payload
+                assert '退出码' not in payload, '审核请求不得包含工具结果'
             content = json.dumps(response, ensure_ascii=False).encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -115,13 +119,15 @@ def assert_rate(actual, expected):
 
 
 def assert_compact_status(text, context):
-    # 紧贴输入提示符的末尾五行必须自足，不能借用欢迎标题或更早的 /status 明细。
-    lines = [line.strip() for line in text.splitlines() if line.strip()][-5:]
+    # 紧贴输入提示符的末尾三行必须自足：单行状态要说清活动、耗时、模型和停止方式。
+    lines = [line.strip() for line in text.splitlines() if line.strip()][-3:]
     footer = '\n'.join(lines)
-    for label in ('模型', MODEL, '厂商', '127.0.0.1', '输入 token', '输出 token',
-                  '缓存 token', '缓存命中率'):
-        assert label in footer, ('紧凑底部状态缺少字段', context, label, footer)
+    assert '状态' in footer, ('缺少紧凑状态区', context, footer)
+    assert re.search(r'[○●] \S+ · [0-9]+\.[0-9]s · ' + re.escape(MODEL), footer), (
+        '紧凑状态行缺少活动、耗时或模型', context, footer)
+    # 用量明细留给 /status 和任务收尾单行，不在每次输入前重复罗列。
     assert '本轮统计' not in footer and '进程累计' not in footer, (context, footer)
+    assert '输入 token' not in footer and '缓存 token' not in footer, (context, footer)
     return footer
 
 
@@ -213,7 +219,7 @@ def verify_dashboard(launcher=None):
         welcome = stdout.split('状态', 1)[0] if '状态' in stdout else stdout.split('\n\n')[0]
         assert 'ylc' in welcome and 'YLCoder-harness' in welcome
         assert MODEL not in welcome and '127.0.0.1' not in welcome, '连接状态只应在底部显示'
-        assert re.search(r'● 读取文件  marker.txt', stderr), '工具与路径应合并成一行'
+        assert re.search(r'● 读取文件\(marker\.txt\)', stderr), '工具与路径应合并成一行'
         assert stdout.count('第一轮任务完成。') == 1 and stdout.count('第二轮任务完成。') == 1
         assert '第一轮任务完成。' not in stderr and '第二轮任务完成。' not in stderr
         assert '正在思考' not in stdout and '读取文件' not in stdout
@@ -230,7 +236,7 @@ def verify_dashboard(launcher=None):
         for index, region in enumerate(before_prompt):
             footer = assert_compact_status(region, '交互提示符 ' + str(index + 1))
             if index == 0:
-                assert '尚无请求' in footer, ('初始底栏不得伪造零用量', footer)
+                assert '○ 就绪' in footer, ('初始底栏不得伪造活动状态', footer)
         for label in ('进程累计', '输入 token', '输出 token', '缓存命中率', '缓存 token'):
             assert label in stdout + stderr, (label, stdout, stderr)
         # /status 属于 stdout；累计命中率必须按请求 token 加权，不能平均每轮百分比。
@@ -278,11 +284,13 @@ def verify_dashboard(launcher=None):
         assert plain.stdout == '这行是唯一的标准输出。\n', plain.stdout
         for marker in ('正在思考', '整理结果'):
             assert marker not in plain.stderr, plain.stderr
-        assert '本轮统计' not in plain.stderr, '单次运行统计应使用紧凑状态区'
-        assert_compact_status(plain.stderr, '--quiet run stderr')
-        for label in ('模型', '厂商', MODEL, '127.0.0.1', '输入 token', '输出 token', '缓存命中率'):
-            assert label in plain.stderr, (label, plain.stderr)
-        assert re.search(r'缓存命中率[^\n]*0(?:\.0+)?\s*%', plain.stderr), plain.stderr
+        assert '本轮统计' not in plain.stderr, '单次运行统计应使用一行收尾汇总'
+        # 单次运行的用量只在收尾一行里出现，不再重复整块字段表。
+        assert re.search(r'✓ 已回复 · 1次请求 · 未调用工具 · ↑40 ↓4 · 缓存 0\.0% · [0-9]+\.[0-9] 秒',
+                         plain.stderr), plain.stderr
+        assert '继续：ylc resume ' in plain.stderr, plain.stderr
+        for label in ('输入 token', '缓存 token', '进程累计'):
+            assert label not in plain.stderr, (label, plain.stderr)
         preview += ['单次 run stdout：', plain.stdout, '单次 run stderr（--quiet 保留统计）：', plain.stderr]
 
     # 公开 localhost 夹具输出，便于检查布局；不包含真实模型、凭据或用户会话。

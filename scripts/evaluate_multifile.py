@@ -259,7 +259,8 @@ def main():
     parser.add_argument('--javac', default='javac')
     parser.add_argument('--repeat', type=int, default=1)
     parser.add_argument('--baseline-budget', type=int, default=48000)
-    parser.add_argument('--compact-budget', type=int, default=4000)
+    # 默认意图为 edit 后工具结构更大，4k 预算无法容纳压缩后的上下文；16k 仍小于 baseline 48k。
+    parser.add_argument('--compact-budget', type=int, default=16000)
     parser.add_argument('--timeout', type=int, default=120)
     parser.add_argument('--controls-only', action='store_true')
     args = parser.parse_args()

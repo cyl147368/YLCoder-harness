@@ -33,10 +33,25 @@ class SeedFixture:
                     length = int(self.headers['Content-Length'])
                     assert 0 < length < 2_000_000, 'request bound'
                     body = json.loads(self.rfile.read(length))
-                    assert body.get('stream') is True, 'stream flag'
-                    assert body.get('max_tokens') == 700, '配置的输出上限'
                     assert body.get('model') == 'seeded-local-fixture', 'model override'
                     assert 'stream_options' not in body, '通用网关选项'
+                    if not body.get('tools'):
+                        # 语义压缩的历史整理请求：没有工具、不走流式，返回结构化摘要。
+                        assert body.get('stream') is not True, '摘要请求不应流式'
+                        summary = {name: ['inclusive-range 修复'] if name == 'goals' else []
+                                   for name in ('goals', 'constraints', 'decisions', 'completed',
+                                               'pending', 'failures', 'references', 'currentWork')}
+                        payload = json.dumps({'choices': [{'message': {
+                            'role': 'assistant', 'content': json.dumps(summary, ensure_ascii=False)},
+                            'finish_reason': 'stop'}]}).encode('utf-8')
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/json')
+                        self.send_header('Content-Length', str(len(payload)))
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
+                    assert body.get('stream') is True, 'stream flag'
+                    assert body.get('max_tokens') == 700, '配置的输出上限'
                     messages = body['messages']
                     pending, seen, ids = [], set(), []
                     roles = []
@@ -134,7 +149,7 @@ def main():
                                           '  allow-commands: false\n  allow-mcp-tools: false\n', encoding='utf-8')
                         args = SimpleNamespace(live=True, config=str(config), provider='openai-compatible',
                             model='seeded-local-fixture', credential_env=variable, java=options.java, javac=options.javac,
-                            baseline_budget=48000, compact_budget=4000, max_iterations=5, timeout=40, no_stream=False)
+                            baseline_budget=48000, compact_budget=16000, max_iterations=5, timeout=40, no_stream=False)
                         row = run_case(args, task, variant, 1)
                         assert not fixture.errors, 'localhost 结构验证失败：' + ', '.join(fixture.errors)
                         assert row['passed'] and row['status'] == 'COMPLETED' and row['quality']['passed'], '运行或验证器失败'

@@ -511,30 +511,28 @@ final class TerminalUi implements AutoCloseable {
         };
         elapsedSeconds = result.elapsed().toMillis() / 1000.0;
         taskStarted = 0;
-        live(task, process, review, Math.max(0, task.requests() - review.requests()), toolCount, status);
-        if (interactive) {
-            beforeOutput();
-            out.println();
-            String input = compactAmount(task.total().inputTokens(), task.inputReportedRequests(), task.requests());
-            String output = compactAmount(task.total().outputTokens(), task.outputReportedRequests(), task.requests());
-            String rate = cacheRate(task, true);
-            String mark = switch (result.status()) {
-                case COMPLETED -> theme.success("✓");
-                case FAILED -> theme.danger("✗");
-                default -> theme.warning("!");
-            };
-            out.println("  " + mark + " " + theme.muted(status + " · ↑" + input + " ↓" + output + " · 缓存 " + rate + " · "
-                    + String.format(Locale.ROOT, "%.1f 秒", elapsedSeconds)));
-            out.println();
-            out.flush();
-            return;
-        }
-        compact(err, status);
-        if (!interactive) {
-            err.println("  继续：ylc resume " + safe(session));
-        }
-        err.println();
-        err.flush();
+        int mainRequests = Math.max(0, task.requests() - review.requests());
+        live(task, process, review, mainRequests, toolCount, status);
+        // 任务收尾只用一行讲清“结果、做了多少、花了多少”；交互写 stdout，单次运行写 stderr。
+        PrintWriter writer = interactive ? out : err;
+        beforeOutput();
+        String input = compactAmount(task.total().inputTokens(), task.inputReportedRequests(), task.requests());
+        String output = compactAmount(task.total().outputTokens(), task.outputReportedRequests(), task.requests());
+        String rate = cacheRate(task, true);
+        String mark = switch (result.status()) {
+            case COMPLETED -> theme.success("✓");
+            case FAILED -> theme.danger("✗");
+            default -> theme.warning("!");
+        };
+        writer.println();
+        writer.println("  " + mark + " " + theme.muted(status + " · " + mainRequests + "次请求"
+                + (review.requests() > 0 ? "/" + review.requests() + "次审核" : "")
+                + " · " + (toolCount == 0 ? "未调用工具" : toolCount + "次工具")
+                + " · ↑" + input + " ↓" + output + " · 缓存 " + rate + " · "
+                + String.format(Locale.ROOT, "%.1f 秒", elapsedSeconds)));
+        if (!interactive) writer.println("  继续：ylc resume " + safe(session));
+        writer.println();
+        writer.flush();
     }
 
     /** 单行底栏：等待过程中只回答“在干什么、多久了、用哪个模型、怎么停”；用量详情见 /status。 */

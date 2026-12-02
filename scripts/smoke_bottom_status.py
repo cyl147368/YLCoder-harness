@@ -24,8 +24,8 @@ SECOND_END = 'SECOND_APPROVED_ANSWER_END'
 COMMAND = 'echo bottom-approved>> approved.txt'
 WIDTH, HEIGHT, SCROLLBACK = 120, 30, 300
 ANSWER_LINES = 400
-FOOTER_FIELDS = ('模型', MODEL, '厂商', '127.0.0.1', '输入 token',
-                 '输出 token', '缓存 token', '缓存命中率')
+# 单行底栏：活动 · 耗时 · 模型 · 按键提示；用量明细由 /status 展开。
+FOOTER_PATTERN = re.compile(r'[○●] \S+ · [0-9]+\.[0-9]s · ' + re.escape(MODEL))
 
 
 def write_json(path, value):
@@ -221,9 +221,9 @@ def console_child(options):
                          if not cell.attributes & 0x0200).rstrip() for row in range(height)]
         lines = [line.encode('utf-16-le', errors='surrogatepass').decode('utf-16-le', errors='replace')
                  for line in lines]
-        # 底栏允许四至五行。其上方的输入提示符属于正文；不能固定剥去五行误吞审批提示。
+        # 底栏只有一行状态，上方的分隔线和输入提示符都属于正文。
         footer_start = next((row for row in range(max(0, height - 5), height)
-                             if '模型' in lines[row] and MODEL in lines[row] and '厂商' in lines[row]), height - 4)
+                             if FOOTER_PATTERN.search(lines[row])), height - 1)
         result = {'viewportTop': info.window.Top, 'viewportBottom': info.window.Bottom,
                 'viewportWidth': width, 'viewportHeight': height,
                 'bufferHeight': info.size.Y, 'cursorX': info.cursor.X, 'cursorY': info.cursor.Y,
@@ -251,7 +251,7 @@ def console_child(options):
         return result
 
     def has_footer(screen):
-        return all(field in screen['footer'] for field in FOOTER_FIELDS)
+        return bool(FOOTER_PATTERN.search(screen['footer']))
 
     def await_screen(predicate, label, seconds=15):
         deadline = time.monotonic() + seconds
@@ -317,7 +317,7 @@ def console_child(options):
 
     def assert_second_progress_retained(screen):
         body = second_task_body(screen)
-        assert re.search(r'● 正在思考', body), ('正文被清除：第二任务思考进度缺失', body)
+        assert re.search(r'✻ 正在思考', body), ('正文被清除：第二任务思考进度缺失', body)
         assert re.search(r'● 执行命令', body), ('正文被清除：第二任务工具进度缺失', body)
         assert COMMAND in body, ('正文被清除：完整审批命令缺失', body)
         assert '允许执行命令吗？[y/N]' in body, ('正文被清除：完整审批提示缺失', body)
@@ -331,26 +331,32 @@ def console_child(options):
             marker = f'长回答第 {number:03d} 行'
             assert screen['bufferText'].count(marker) == 1, ('历史正文丢失或重复', marker, screen)
         first_row = next(index for index, line in enumerate(history) if '长回答第 001 行' in line)
-        assert first_row + HEIGHT < screen['cursorY'], '验收必须向上翻超过一屏'
+        # 以开始翻页时的实际光标和视窗为基准；此后正文仍可能追加，不能对比更早的快照。
+        baseline = snapshot(full_buffer=True)
+        assert first_row + HEIGHT < baseline['cursorY'], '验收必须向上翻超过一屏'
         # 直接操作滚轮最终改变的 Win32 视窗位置；不伪造键盘、不消耗输入事件。
         earlier = Rect(0, first_row, WIDTH - 1, first_row + HEIGHT - 1)
         checked(kernel.SetConsoleWindowInfo(output_handle, True, ctypes.byref(earlier)))
         scrolled = persist_snapshot('historyScrolledUp')
         assert '长回答第 001 行' in scrolled['screen'], scrolled
-        assert scrolled['cursorY'] == screen['cursorY'], '翻阅历史不能移动正在输入的光标'
+        assert scrolled['cursorY'] == baseline['cursorY'], '翻阅历史不能移动正在输入的光标'
         assert scrolled['viewportTop'] == first_row, '视窗必须停留在历史位置'
-        latest = Rect(0, screen['viewportTop'], WIDTH - 1, screen['viewportBottom'])
+        latest = Rect(0, baseline['viewportTop'], WIDTH - 1, baseline['viewportBottom'])
         checked(kernel.SetConsoleWindowInfo(output_handle, True, ctypes.byref(latest)))
+        # 产品只在有输出时重绘底栏，翻回历史本身不会触发重绘；空行回车不调用模型，
+        # 却会走一次正常提示符刷新，这正是用户翻完历史继续时的真实路径。
+        type_line('')
+        await_screen(lambda row: has_footer(row) and row['viewportTop'] == baseline['viewportTop'],
+                     '回到最新内容')
         returned = persist_snapshot('historyReturnedToLatest')
         assert has_footer(returned), '回到底部后关键状态仍须可见'
-        assert returned['cursorY'] == screen['cursorY']
         evidence['historyLinesVerified'] = options.answer_lines
 
     try:
         await_screen(lambda row: has_footer(row) and any(line.strip() == '你 ›' for line in row['body'].splitlines()), '初始底栏')
         initial = persist_snapshot('initial')
-        assert '尚无请求' in initial['footer'], initial
-        assert len(initial['footerColors']) >= 4, '底栏应分色显示模型、输入输出和状态'
+        assert '○ 就绪' in initial['footer'], initial
+        assert len(initial['footerColors']) >= 3, '底栏应分色显示状态、模型和按键提示'
         assert initial['body'].splitlines()[-1].strip() == '─' * (initial['viewportWidth'] - 3), initial
         type_line(FIRST)
         ready = workspace / 'first-request.ready'
@@ -360,27 +366,28 @@ def console_child(options):
         assert FIRST_END not in blocked['body'], '快照必须发生在模型回答完成之前'
         (workspace / 'first-request.release').touch()
         if options.streaming:
+            # 流式增量在回答标题后逐行渲染；中途只要求固定底栏与状态词，不要求尚未渲染的末尾行。
             await_screen(lambda row: (workspace / 'stream-chunk.ready').exists()
-                         and has_footer(row) and '正在输出' in row['footer']
-                         and STREAM_CHUNK_END in row['body'], '长回答流式中途的固定底栏')
+                         and has_footer(row) and '正在输出' in row['footer'], '长回答流式中途的固定底栏')
             middle = persist_snapshot('streamingPaused')
             assert not (workspace / 'stream-chunk.release').exists(), '中途快照必须先于第二段正文'
             assert FIRST_END not in middle['body'], '最终文本不能提前到达'
             assert '正在输出' in middle['footer'], ('流式中途状态未更新', middle)
-            for number in range(max(1, options.answer_lines - 5), options.answer_lines + 1):
-                assert f'长回答第 {number:03d} 行' in middle['body'], (
-                    '正文被底栏覆盖：流式中途末尾行缺失', number, middle)
-            if options.scrollback:
-                assert_history_is_scrollable(middle)
             (workspace / 'stream-chunk.release').touch()
+        # 等整轮写完（提示符回来）再取基准；否则之后的收尾输出会让滚动断言拿到过期的光标位置。
         await_screen(lambda row: FIRST_END in row['body'] and has_footer(row)
-                     and '120' in row['footer'] and '60' in row['footer'], '长回答后的固定底栏')
+                     and re.search(r'[○●] (?:已回复|完成)', row['footer'])
+                     and any(line.strip() == '你 ›' for line in row['body'].splitlines()),
+                     '长回答后的固定底栏')
         long_answer = persist_snapshot('longAnswer')
         # 超过 300 行会填满缓冲区。只要求末尾仍应可见的正文，不要求已正常滚出的全部历史。
         for number in range(max(1, options.answer_lines - 5), options.answer_lines + 1):
             assert f'长回答第 {number:03d} 行' in long_answer['body'], (
                 '正文被底栏覆盖：长回答末尾行缺失', number, long_answer)
         assert FIRST_END in long_answer['body'], ('长回答结束标记不在底栏上方', long_answer)
+        # 滚动验收放在回答完整之后：流式阶段只渲染已到达的增量，整段历史此时才齐全。
+        if options.scrollback:
+            assert_history_is_scrollable(long_answer)
         if not options.streaming:
             type_line(SECOND)
             await_screen(lambda row: has_footer(row) and '[y/N]' in row['body'], '人工审批输入')

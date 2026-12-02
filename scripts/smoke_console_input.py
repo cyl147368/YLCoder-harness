@@ -241,7 +241,8 @@ def console_child(options):
                 if case in ('model', 'stream', 'model-rewind'):
                     wait_until(lambda: (Path(options.workspace) / 'model-ready').exists())
                     if case == 'stream':
-                        wait_until(lambda: '中断流式输出夹具' in screen_text())
+                        # 交互模式为完整排版会缓冲流式增量，中途屏幕只应有进行中状态。
+                        wait_until(lambda: '✻ 正在思考' in screen_text())
                     # 转义方向键序列不能取消任务；正常编辑输入也不能触发 Esc。
                     written += send_keys('\x1b[D\x1b[C')
                     time.sleep(.2)
@@ -306,7 +307,8 @@ def console_child(options):
             if case in ('model', 'stream'):
                 wait_until(lambda: (Path(options.workspace) / 'model-ready').exists())
                 if case == 'stream':
-                    wait_until(lambda: '中断流式输出夹具' in screen_text())
+                    # 交互模式为完整排版会缓冲流式增量，中途屏幕只应有进行中状态。
+                    wait_until(lambda: '✻ 正在思考' in screen_text())
             elif case == 'approval':
                 wait_until(lambda: '[y/N]' in screen_text())
             elif case == 'completed':

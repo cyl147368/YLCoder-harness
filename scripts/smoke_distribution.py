@@ -173,7 +173,13 @@ class Fixture:
 def coding_case(distribution, invocation, workspace, explicit_workspace, environment, bundled_profile=False, inline_key=False):
     # 使用无真实权限的本地测试值，分别验证变量读取和配置内密钥优先级。
     fixture_key = 'fixture-not-a-real-api-key' if bundled_profile or inline_key else None
-    fixture = Fixture(workspace, 3000 if bundled_profile or inline_key else None, fixture_key)
+    # 模板里的输出上限会随版本调整；直接读模板，避免夹具写死过期数字。
+    bundled_limit = None
+    if bundled_profile or inline_key:
+        template_text = (distribution / 'config.example.yaml').read_text(encoding='utf-8')
+        match = re.search(r'^\s*max-output-tokens:\s*(\d+)\s*$', template_text, re.MULTILINE)
+        bundled_limit = int(match.group(1)) if match else None
+    fixture = Fixture(workspace, bundled_limit, fixture_key)
     config = distribution / 'config.example.yaml' if bundled_profile else invocation / 'offline.yaml'
     environment = dict(environment)
     if bundled_profile:

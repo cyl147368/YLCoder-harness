@@ -139,7 +139,9 @@ def verify(launcher=None):
                     self.reply(200, {'choices': [{'message': message, 'finish_reason': finish}],
                                      'usage': {'prompt_tokens': 20, 'completion_tokens': 4}})
                 except Exception as failure:
-                    state['errors'].append(type(failure).__name__ + ': ' + str(failure))
+                    # 夹具异常只记录一次，避免每条失败请求都重复登记同一原因。
+                    if not state['errors']:
+                        state['errors'].append(type(failure).__name__ + ': ' + str(failure))
                     self.reply(500, {'error': {'message': 'localhost fixture failed'}})
 
         with ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
